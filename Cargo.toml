@@ -1,0 +1,40 @@
+[package]
+name = "cmdspace"
+version = "0.1.0"
+edition = "2021"
+description = "A fast Command+Space launcher for Linux and Windows"
+license = "Apache-2.0"
+repository = "https://github.com/thisisthedarshan/Cmd-Space"
+
+[dependencies]
+arboard = { version = "3", default-features = false }
+fend-core = "1.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "accessibility", "unstable-winit-030"] }
+strsim = "0.11"
+unicode-normalization = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Only here to load fontconfig at runtime, so building needs no system dev packages.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+# X11 only: on Wayland, GNOME lets XWayland windows choose their position and take focus.
+slint = { version = "1.19", default-features = false, features = ["backend-winit-x11"] }
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["backend-winit"] }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19"
+tempfile = "3"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

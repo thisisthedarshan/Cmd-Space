@@ -1,0 +1,98 @@
+pub mod apps;
+pub mod autostart;
+pub mod channel;
+pub mod glass;
+pub mod hotkey;
+
+use std::{ffi::OsStr, process::Command};
+
+/// Runs the `gsettings` program and returns what it printed, or its error message.
+/// `env` lets tests point it at throwaway settings.
+#[allow(dead_code)] // until the modules that need it are written
+fn gsettings<S: AsRef<OsStr>>(args: &[S], env: &[(String, String)]) -> Result<String, String> {
+    let output = Command::new("gsettings")
+        .args(args)
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .output()
+        .map_err(|error| format!("could not run gsettings: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// Every quoted string in a value printed by `gsettings`: `['a', "b'c"]` gives `a` and `b'c`.
+#[allow(dead_code)] // until the modules that need it are written
+fn strings(value: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut chars = value.chars();
+    while let Some(quote) = chars.by_ref().find(|c| matches!(c, '\'' | '"')) {
+        let mut text = String::new();
+        while let Some(c) = chars.next().filter(|c| *c != quote) {
+            if c != '\\' {
+                text.push(c);
+                continue;
+            }
+            let digits = match chars.next() {
+                Some('u') => 4,
+                Some('U') => 8,
+                Some('n') => {
+                    text.push('\n');
+                    continue;
+                }
+                Some('t') => {
+                    text.push('\t');
+                    continue;
+                }
+                Some(other) => {
+                    text.push(other);
+                    continue;
+                }
+                None => break,
+            };
+            let code: String = chars.by_ref().take(digits).collect();
+            text.extend(u32::from_str_radix(&code, 16).ok().and_then(char::from_u32));
+        }
+        found.push(text);
+    }
+    found
+}
+
+/// Writes a string the way `gsettings set` reads it.
+#[allow(dead_code)] // until the modules that need it are written
+fn quote(text: &str) -> String {
+    let escaped = text.replace('\\', r"\\").replace('\'', r"\'").replace('\n', r"\n");
+    format!("'{escaped}'")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_quoted_strings() {
+        assert_eq!(strings("@as []"), [""; 0]);
+        assert_eq!(strings("['<Super>space', 'XF86Keyboard']"), ["<Super>space", "XF86Keyboard"]);
+        assert_eq!(
+            strings(r#"["it's", 'a "b", \\ c', 'd\'e', 'x\ty', '\u00e9']"#),
+            ["it's", r#"a "b", \ c"#, "d'e", "x\ty", "é"]
+        );
+        assert_eq!(strings("'unfinished"), ["unfinished"]);
+        assert_eq!(strings(r"'\uzzzz'"), [""]);
+    }
+
+    #[test]
+    fn real_gsettings_reads_back_what_we_quote() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = [
+            ("XDG_CONFIG_HOME".to_owned(), dir.path().display().to_string()),
+            ("GSETTINGS_BACKEND".to_owned(), "keyfile".to_owned()),
+        ];
+        let awkward = r#"it's "odd", \ and é"#;
+        let key = ["org.gnome.desktop.wm.keybindings", "switch-input-source"];
+        gsettings(&["set", key[0], key[1], &format!("[{}]", quote(awkward))], &env).unwrap();
+        assert_eq!(strings(&gsettings(&["get", key[0], key[1]], &env).unwrap()), [awkward]);
+        assert!(gsettings(&["get", "no.such.schema", "key"], &env).is_err());
+    }
+}
