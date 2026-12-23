@@ -15,8 +15,9 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     error::Error,
+    panic::{catch_unwind, AssertUnwindSafe},
     path::PathBuf,
-    process::ExitCode,
+    process::{self, ExitCode},
     rc::Rc,
     sync::mpsc::{channel, Receiver, Sender, TryRecvError},
     thread,
@@ -38,6 +39,7 @@ Cmd+Space: open apps and do math from the keyboard
 /// The search window's width in `ui/search.slint`.
 const PANEL_WIDTH: f32 = 640.0;
 const SOLID_RADIUS: f32 = 24.0;
+const BUSY: &str = "Your last change is still being made. Please try again in a moment.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Command {
@@ -125,6 +127,42 @@ impl Showing {
     /// showing, so only a loss that follows a gain counts.
     fn focus_changed(&self, gained: bool) -> bool {
         self.open.get() && self.focused.replace(gained && self.open.get()) && !gained
+    }
+}
+
+/// Keeps answers in step with what was typed, because they arrive a moment later.
+#[derive(Default)]
+struct Answers {
+    /// Number of the newest query.
+    asked: Cell<u64>,
+    /// Number of the query whose answer is on screen.
+    shown: Cell<u64>,
+    /// Enter was pressed before the newest answer arrived.
+    enter: Cell<bool>,
+}
+
+impl Answers {
+    /// Starts a new query and makes every earlier one out of date.
+    fn ask(&self) -> u64 {
+        self.enter.set(false);
+        self.asked.set(self.asked.get() + 1);
+        self.asked.get()
+    }
+
+    /// Whether to show this answer.
+    fn accept(&self, query: u64) -> bool {
+        let newest = query == self.asked.get();
+        if newest {
+            self.shown.set(query);
+        }
+        newest
+    }
+
+    /// Whether Enter may run the selected row now. If not, it is kept for the newest answer.
+    fn enter(&self) -> bool {
+        let ready = self.shown == self.asked;
+        self.enter.set(!ready);
+        ready
     }
 }
 
@@ -221,8 +259,7 @@ struct Ui {
     welcome: RefCell<Option<WelcomeWindow>>,
     showing: Showing,
     hits: RefCell<Vec<Hit>>,
-    /// Number of the newest query. Answers to older ones are dropped.
-    query: Cell<u64>,
+    answers: Answers,
     config: RefCell<Config>,
     glass: Cell<Glass>,
     /// Kept for as long as we run, because on X11 the copied text lives in this program.
@@ -266,7 +303,7 @@ fn run(first: Command) -> Result<(), Box<dyn Error>> {
         Command::Settings => "settings",
         _ => "start",
     };
-    if let Err(error) = channel::listen(|command| on_ui(move |ui| ui.command(&command))) {
+    if let Err(error) = channel::listen(|command| on_ui(move |ui| ui.command(command))) {
         // Another copy started a moment before us and may not be listening yet.
         let word = if word == "start" { "show" } else { word };
         let taken = (0..20).any(|_| {
@@ -283,7 +320,7 @@ fn run(first: Command) -> Result<(), Box<dyn Error>> {
         welcome: RefCell::new(None),
         showing: Showing::default(),
         hits: RefCell::default(),
-        query: Cell::new(0),
+        answers: Answers::default(),
         config: RefCell::new(config::load(&config_path())),
         glass: Cell::new(Glass::Solid),
         clipboard: RefCell::new(None),
@@ -297,20 +334,19 @@ fn run(first: Command) -> Result<(), Box<dyn Error>> {
 
     let usage_path = config::state_dir().join("usage.json");
     thread::spawn(move || {
-        let mut searcher = Searcher { usage: config::load(&usage_path), usage_path, ..Searcher::default() };
-        searcher.refresh();
-        searcher.run(waiting, |id, hits, icons| on_ui(move |ui| ui.show_hits(id, hits, icons)));
+        let work = move || {
+            let mut searcher =
+                Searcher { usage: config::load(&usage_path), usage_path, ..Searcher::default() };
+            searcher.refresh();
+            searcher.run(waiting, |id, hits, icons| on_ui(move |ui| ui.show_hits(id, hits, icons)));
+        };
+        if catch_unwind(AssertUnwindSafe(work)).is_err() {
+            // Nothing could be found any more. The hotkey starts a new copy.
+            process::exit(1);
+        }
     });
 
-    slint::spawn_local(async move {
-        // From here on the window exists, still hidden, and can be moved.
-        drop(ui.search.window().winit_window().await);
-        if !config_path().exists() {
-            ui.show_welcome();
-        } else {
-            ui.command(word);
-        }
-    })?;
+    ui.command(word.into());
     slint::run_event_loop_until_quit()?;
     Ok(())
 }
@@ -339,16 +375,23 @@ fn row(hit: &Hit, icon: Option<PathBuf>) -> Row {
 }
 
 impl Ui {
-    fn command(self: &Rc<Self>, command: &str) {
-        if self.welcome.borrow().is_some() {
-            return self.show_welcome();
-        }
-        match command {
-            "toggle" if self.showing.open.get() => self.hide(),
-            "toggle" | "show" => self.show(),
-            "settings" => self.show_settings(),
-            _ => {}
-        }
+    /// Runs a command as soon as the search window exists. At start-up that can take half a second,
+    /// and a window that does not exist yet cannot be moved.
+    fn command(self: &Rc<Self>, command: String) {
+        let ui = self.clone();
+        // Fails only when the app is ending.
+        let _ = slint::spawn_local(async move {
+            drop(ui.search.window().winit_window().await);
+            if ui.welcome.borrow().is_some() || !config_path().exists() {
+                return ui.show_welcome();
+            }
+            match command.as_str() {
+                "toggle" if ui.showing.open.get() => ui.hide(),
+                "toggle" | "show" => ui.show(),
+                "settings" => ui.show_settings(),
+                _ => {}
+            }
+        });
     }
 
     fn connect_search(self: &Rc<Self>) {
@@ -364,14 +407,21 @@ impl Ui {
         let ui = Rc::downgrade(self);
         self.search.on_query_changed(move |text| {
             if let Some(ui) = ui.upgrade() {
-                ui.query.set(ui.query.get() + 1);
-                let _ = ui.tasks.send(Task::Query(ui.query.get(), text.into()));
+                let _ = ui.tasks.send(Task::Query(ui.answers.ask(), text.into()));
             }
         });
         let ui = Rc::downgrade(self);
         self.search.on_activated(move |index| {
             if let Some(ui) = ui.upgrade() {
                 ui.activate(index as usize);
+            }
+        });
+        let ui = Rc::downgrade(self);
+        self.search.on_submitted(move |index| {
+            if let Some(ui) = ui.upgrade() {
+                if ui.answers.enter() {
+                    ui.activate(index as usize);
+                }
             }
         });
         let ui = Rc::downgrade(self);
@@ -385,7 +435,6 @@ impl Ui {
     fn show(self: &Rc<Self>) {
         let window = self.search.window();
         if !self.showing.open.get() {
-            self.query.set(self.query.get() + 1);
             self.show_rows(Vec::new(), Vec::new());
             self.search.invoke_reset();
             let width = PANEL_WIDTH * window.scale_factor();
@@ -409,12 +458,17 @@ impl Ui {
 
     fn hide(&self) {
         self.showing.set(false);
+        // An answer or an Enter still on its way must do nothing now.
+        self.answers.ask();
         let _ = self.search.hide();
     }
 
-    fn show_hits(&self, query: u64, hits: Vec<Hit>, icons: Vec<Option<PathBuf>>) {
-        if query == self.query.get() {
+    fn show_hits(self: &Rc<Self>, query: u64, hits: Vec<Hit>, icons: Vec<Option<PathBuf>>) {
+        if self.answers.accept(query) {
             self.show_rows(hits, icons);
+            if self.answers.enter.take() {
+                self.activate(0);
+            }
         }
     }
 
@@ -448,21 +502,24 @@ impl Ui {
         if clipboard.is_none() {
             *clipboard = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
         }
-        clipboard.as_mut().unwrap().set_text(text).map_err(|error| error.to_string())
+        clipboard.as_mut().unwrap().set_text(text).map_err(|error| {
+            // Connect again next time.
+            *clipboard = None;
+            error.to_string()
+        })
     }
 
     /// Changes shortcuts away from the UI thread, because saving them can take seconds on a busy disk.
-    /// Ignored while an earlier change is still running.
+    /// The caller checks `busy` first.
     fn change_shortcuts(
         &self,
         change: impl FnOnce() -> Result<(), String> + Send + 'static,
         then: impl FnOnce(&Rc<Ui>, Result<(), String>) + Send + 'static,
     ) {
-        if self.busy.replace(true) {
-            return;
-        }
+        self.busy.set(true);
         thread::spawn(move || {
-            let result = change();
+            let result = catch_unwind(AssertUnwindSafe(change))
+                .unwrap_or_else(|_| Err("Something went wrong while changing shortcuts.".into()));
             on_ui(move |ui| {
                 ui.busy.set(false);
                 then(ui, result);
@@ -472,10 +529,11 @@ impl Ui {
 
     /// Looks up the glass state in the background, because asking the desktop can be slow.
     fn refresh_glass(&self) {
-        let solid = self.config.borrow().solid;
-        thread::spawn(move || {
-            let glass = if solid || glass::high_contrast() { Glass::Solid } else { glass::current() };
+        thread::spawn(|| {
+            let glass = if glass::high_contrast() { Glass::Solid } else { glass::current() };
             on_ui(move |ui| {
+                // Checked here, because the user may have chosen it while we were asking.
+                let glass = if ui.config.borrow().solid { Glass::Solid } else { glass };
                 if ui.glass.replace(glass) != glass {
                     ui.apply_theme(ui.search.global::<Theme>());
                 }
@@ -500,9 +558,14 @@ impl Ui {
         theme.set_radius(radius);
     }
 
-    fn save_config(&self) -> Result<(), String> {
-        config::save(&config_path(), &*self.config.borrow())
-            .map_err(|error| format!("Your settings could not be saved: {error}"))
+    /// Changes the settings and saves them. Reads the file again first, because
+    /// `cmdspace reset-shortcuts` may have changed it.
+    fn update_config(&self, change: impl FnOnce(&mut Config)) -> Result<(), String> {
+        let mut config = config::load(&config_path());
+        change(&mut config);
+        let saved = config::save(&config_path(), &config);
+        self.config.replace(config);
+        saved.map_err(|error| format!("Your settings could not be saved: {error}"))
     }
 
     fn show_welcome(self: &Rc<Self>) {
@@ -525,7 +588,12 @@ impl Ui {
         welcome.set_hotkey_supported(hotkey::supported());
         welcome.set_manual_command(manual_command().into());
         // Closing the window without choosing leaves nothing set up, so there is nothing to keep running.
-        welcome.window().on_close_requested(|| {
+        let ui = Rc::downgrade(self);
+        welcome.window().on_close_requested(move || {
+            if ui.upgrade().is_some_and(|ui| ui.busy.get()) {
+                // Ending now could take a shortcut from GNOME without setting ours.
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
             let _ = slint::quit_event_loop();
             slint::CloseRequestResponse::HideWindow
         });
@@ -539,6 +607,9 @@ impl Ui {
     }
 
     fn finish_welcome(&self) {
+        if self.busy.get() {
+            return;
+        }
         let Some(welcome) = self.welcome.borrow().as_ref().map(|welcome| welcome.clone_strong()) else {
             return;
         };
@@ -552,12 +623,18 @@ impl Ui {
         let change = move || if hotkey::supported() { hotkey::set(&accel) } else { Ok(()) };
         self.change_shortcuts(change, move |ui, result| {
             let Some(welcome) = ui.welcome.take() else { return };
-            let result = result.and_then(|()| {
-                let autostart = config.autostart;
-                ui.config.replace(config);
-                ui.save_config()?;
-                autostart::set(autostart).map_err(|error| format!("Start at login could not be set: {error}"))
-            });
+            let result = match result {
+                Err(error) if config.hotkey == "<Super>space" => {
+                    welcome.set_accel("<Control>space".into());
+                    Err(format!("{error}\n\nPress Done to use Ctrl+Space instead."))
+                }
+                other => other.and_then(|()| {
+                    let autostart = config.autostart;
+                    ui.update_config(|saved| *saved = config)?;
+                    autostart::set(autostart)
+                        .map_err(|error| format!("Start at login could not be set: {error}"))
+                }),
+            };
             match result {
                 Ok(()) => {
                     let _ = welcome.hide();
@@ -619,9 +696,12 @@ impl Ui {
         let ui = Rc::downgrade(self);
         settings.on_restore_shortcuts(move || {
             if let Some(ui) = ui.upgrade() {
+                if ui.busy.get() {
+                    return ui.show_message(BUSY);
+                }
                 ui.show_message("Restoring your shortcuts…");
-                ui.change_shortcuts(reset_shortcuts, |ui, result| {
-                    ui.config.replace(config::load(&config_path()));
+                ui.change_shortcuts(hotkey::reset, |ui, result| {
+                    let result = result.and_then(|()| ui.update_config(|config| config.hotkey.clear()));
                     ui.show_message(&result.err().unwrap_or_else(|| {
                         "Your original shortcuts are back. Choose a hotkey to use Cmd+Space again.".into()
                     }));
@@ -632,10 +712,13 @@ impl Ui {
     }
 
     fn change_hotkey(&self, accel: &str) {
+        if self.busy.get() {
+            return self.show_message(BUSY);
+        }
         self.show_message("Changing the hotkey…");
         let accel = accel.to_owned();
         let wanted = accel.clone();
-        let before = self.config.borrow().hotkey.clone();
+        let before = config::load::<Config>(&config_path()).hotkey;
         let change = move || {
             hotkey::set(&wanted).inspect_err(|_| {
                 // A failure can come after the change was made, so go back to what the settings show.
@@ -645,10 +728,7 @@ impl Ui {
             })
         };
         self.change_shortcuts(change, move |ui, result| {
-            let result = result.and_then(|()| {
-                ui.config.borrow_mut().hotkey = accel;
-                ui.save_config()
-            });
+            let result = result.and_then(|()| ui.update_config(|config| config.hotkey = accel));
             ui.show_message(&result.err().unwrap_or_default());
         });
     }
@@ -656,22 +736,22 @@ impl Ui {
     fn settings_changed(&self) {
         let Some(settings) = self.settings.get() else { return };
         let autostart = settings.get_autostart();
-        let autostart_changed = {
-            let mut config = self.config.borrow_mut();
+        let mut autostart_changed = false;
+        let saved = self.update_config(|config| {
             config.theme = match settings.get_theme() {
                 1 => ThemeChoice::Light,
                 2 => ThemeChoice::Dark,
                 _ => ThemeChoice::System,
             };
             config.solid = settings.get_solid();
-            std::mem::replace(&mut config.autostart, autostart) != autostart
-        };
+            autostart_changed = std::mem::replace(&mut config.autostart, autostart) != autostart;
+        });
         self.apply_theme(settings.global::<Theme>());
         self.apply_theme(self.search.global::<Theme>());
         self.refresh_glass();
         let login = if autostart_changed { autostart::set(autostart) } else { Ok(()) }
             .map_err(|error| format!("Start at login could not be changed: {error}"));
-        self.show_message(&self.save_config().and(login).err().unwrap_or_default());
+        self.show_message(&saved.and(login).err().unwrap_or_default());
     }
 
     fn show_message(&self, message: &str) {
@@ -707,7 +787,7 @@ fn hotkey_label(accel: &str) -> String {
 /// What to bind by hand on desktops where we cannot set the hotkey.
 fn manual_command() -> String {
     let program = std::env::current_exe().map_or("cmdspace".into(), |path| path.display().to_string());
-    format!("{program} toggle")
+    hotkey::command(&program)
 }
 
 #[cfg(test)]
@@ -741,6 +821,30 @@ mod tests {
         showing.set(false);
         showing.set(true);
         assert!(!showing.focus_changed(false), "each showing starts afresh");
+    }
+
+    #[test]
+    fn stale_results_are_dropped() {
+        let answers = Answers::default();
+        let (old, new) = (answers.ask(), answers.ask());
+        assert!(!answers.accept(old), "the user has typed on");
+        assert!(answers.accept(new));
+        answers.ask(); // The window closed.
+        assert!(!answers.accept(new));
+    }
+
+    #[test]
+    fn enter_waits_for_the_newest_answer() {
+        let answers = Answers::default();
+        let old = answers.ask();
+        assert!(answers.accept(old) && answers.enter(), "the answer is on screen");
+        let new = answers.ask();
+        assert!(!answers.enter(), "the rows on screen belong to older text");
+        assert!(answers.accept(new) && answers.enter.take());
+        answers.ask();
+        assert!(!answers.enter());
+        let newer = answers.ask();
+        assert!(answers.accept(newer) && !answers.enter.take(), "typing on cancels it");
     }
 
     #[test]

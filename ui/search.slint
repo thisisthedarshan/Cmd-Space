@@ -192,7 +192,10 @@ export component SearchWindow inherits Window {
     // The highlighted row: `selected` can point past the end after `rows` shrinks.
     property <int> current: max(0, min(root.selected, root.rows.length - 1));
     callback query-changed(string);
+    /// A result was clicked.
     callback activated(int);
+    /// Enter was pressed. The rows may still belong to older text.
+    callback submitted(int);
     callback dismissed();
 
     public function reset() {
@@ -276,9 +279,7 @@ export component SearchWindow inherits Window {
                         root.query-changed(self.text);
                     }
                     accepted => {
-                        if root.rows.length > 0 {
-                            root.activated(root.current);
-                        }
+                        root.submitted(root.current);
                     }
                     key-pressed(event) => {
                         if event.text == Key.DownArrow {

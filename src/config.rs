@@ -61,19 +61,21 @@ fn base_dir(xdg: &str, under_home: &str, windows: &str) -> PathBuf {
     base.unwrap_or_else(env::temp_dir).join("cmdspace")
 }
 
-/// Reads a file, or gives the default. A damaged file is kept beside it as `<name>.bad`.
+/// Reads a file, or gives the default. A damaged file is copied to `<name>.bad` before it is replaced.
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
     let Ok(bytes) = fs::read(path) else {
         return T::default();
     };
     serde_json::from_slice(&bytes).unwrap_or_else(|error| {
         eprintln!("cmdspace: {} is damaged ({error}), using defaults", path.display());
-        let _ = fs::rename(path, path.with_extension("bad"));
+        let _ = fs::copy(path, path.with_extension("bad"));
         T::default()
     })
 }
 
 /// Writes a whole new file and swaps it in, so a crash never leaves half a file.
+/// shortcut: does not wait for the disk, because a busy hard disk would freeze the window for seconds. On
+/// file systems other than ext4 and btrfs a power cut can lose the file, so sync it there if users report that.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(dir)?;
@@ -84,7 +86,6 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&temporary)?;
     file.write_all(&serde_json::to_vec_pretty(value)?)?;
-    file.sync_all()?;
     fs::rename(&temporary, path)
 }
 
@@ -123,6 +124,7 @@ mod tests {
         fs::write(&path, "{ not json").unwrap();
         assert_eq!(load::<Usage>(&path), Usage::default());
         assert_eq!(fs::read_to_string(dir.path().join("usage.bad")).unwrap(), "{ not json");
+        assert!(path.exists(), "a missing settings file would bring the first-run screen back");
     }
 
     #[test]

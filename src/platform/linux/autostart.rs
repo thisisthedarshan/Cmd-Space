@@ -28,7 +28,6 @@ fn set_at(entry: &Path, program: &Path, on: bool) -> io::Result<()> {
     let temporary = entry.with_extension("new");
     let mut file = fs::File::create(&temporary)?;
     file.write_all(text.as_bytes())?;
-    file.sync_all()?;
     fs::rename(&temporary, entry)
 }
 

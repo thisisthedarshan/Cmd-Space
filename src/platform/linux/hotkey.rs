@@ -162,7 +162,10 @@ impl Shortcuts {
     fn take(&self, layout: Vec<String>) -> Result<(), String> {
         let (taken, kept): (Vec<_>, Vec<_>) =
             layout.into_iter().enumerate().partition(|(_, used)| same(used, SUPER_SPACE));
-        save(&self.record, &taken).map_err(|error| format!("could not save GNOME's shortcut: {error}"))?;
+        save(&self.record, &taken)
+            // On the disk for certain before GNOME's shortcut goes.
+            .and_then(|()| fs::File::open(&self.record)?.sync_all())
+            .map_err(|error| format!("could not save GNOME's shortcut: {error}"))?;
         self.write_list(LAYOUT, &kept.into_iter().map(|(_, used)| used).collect::<Vec<_>>())
     }
 
@@ -201,7 +204,7 @@ impl Shortcuts {
         }
         let mut taken: Vec<(usize, String)> = load(&self.record);
         if taken.is_empty() {
-            // Damaged, and `load` moved it away. That it existed means we took Super+Space, so say so again
+            // Damaged. That it existed means we took Super+Space, so say so again
             // in case the write below fails. If this fails too, giving back now is still the best chance.
             taken.push((0, SUPER_SPACE.to_owned()));
             let _ = save(&self.record, &taken);
@@ -250,7 +253,7 @@ fn has_super_space(used: &[String]) -> bool {
 }
 
 /// What GNOME runs, quoted the way GLib splits a command line.
-fn command(exe: &str) -> String {
+pub fn command(exe: &str) -> String {
     // Linux adds this when an upgrade replaced the program while it runs.
     let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
     format!("'{}' toggle", exe.replace('\'', r"'\''"))

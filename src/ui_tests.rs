@@ -153,17 +153,17 @@ fn arrows_move_and_stop_at_ends() {
 }
 
 #[test]
-fn enter_activates_selected() {
+fn enter_submits_selected() {
     init_no_event_loop();
     let ui = search_window(3);
     let (calls, record) = log();
-    ui.on_activated(record);
+    ui.on_submitted(record);
     press(&ui, Key::DownArrow);
     press(&ui, Key::Return);
     assert_eq!(*calls.borrow(), [1]);
     ui.set_rows(app_rows(0));
     press(&ui, Key::Return);
-    assert_eq!(*calls.borrow(), [1], "nothing to activate");
+    assert_eq!(calls.borrow().len(), 2, "also without rows, because an answer may be on its way");
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn one_row_stays_selected_when_rows_shrink() {
     init_no_event_loop();
     let ui = search_window(8);
     let (calls, record) = log();
-    ui.on_activated(record);
+    ui.on_submitted(record);
     let highlighted = || {
         let mut rows = Vec::new();
         visit(&ui, |item| {

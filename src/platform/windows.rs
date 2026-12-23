@@ -57,6 +57,9 @@ pub mod hotkey {
     pub fn reset() -> Result<(), String> {
         Ok(())
     }
+    pub fn command(exe: &str) -> String {
+        format!("\"{exe}\" toggle")
+    }
 }
 
 pub mod window {
