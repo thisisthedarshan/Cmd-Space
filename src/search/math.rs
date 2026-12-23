@@ -30,7 +30,7 @@ const MAX_VALUE: usize = 1000;
 /// Everything a query may contain besides ASCII letters and digits. An allow list, because fend
 /// has features that ignore the interrupt or abort the process: lambdas (`x:`, `=>`, `\`), dates
 /// (`@`), left shift (`<<`), and quoted strings, which would also hide brackets from our count.
-const SYMBOLS: &str = " +-*/^%!&|().,>×÷−°µπ√";
+const SYMBOLS: &str = " +-*/^%!&|().,>×÷−°µπ²³";
 /// The words that ask fend for a conversion.
 const CONVERT: [&str; 3] = ["to", "in", "as"];
 /// Label, the word fend converts to, and the prefix we add (fend leaves it off).
@@ -85,7 +85,14 @@ fn prepare(query: &str) -> Option<String> {
         }
     }
     let mut words: Vec<String> = Vec::new();
-    for word in query.replace('−', "-").split_whitespace() {
+    // Brackets round a whole conversion change nothing; without them the base gets its prefix.
+    let text = query.trim();
+    let text = text
+        .strip_prefix('(')
+        .and_then(|t| t.strip_suffix(')'))
+        .filter(|t| !t.contains(['(', ')']) && base_words(t) > 0)
+        .unwrap_or(text);
+    for word in text.replace('−', "-").split_whitespace() {
         let lower = word.to_ascii_lowercase();
         let converting = words.last().is_some_and(|w| CONVERT.contains(&w.as_str()));
         let base = match lower.as_str() {
@@ -104,7 +111,29 @@ fn prepare(query: &str) -> Option<String> {
         });
     }
     let query = words.join(" ");
-    (!rolls_dice(&query) && is_calculation(&query)).then_some(query)
+    // Anywhere else, fend converts part of the sum and we would copy digits without a prefix.
+    let last = usize::from(target(&query).is_some());
+    (base_words(&query) == last && !rolls_dice(&query) && is_calculation(&query)).then_some(query)
+}
+
+/// How often a base is named.
+fn base_words(query: &str) -> usize {
+    query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| {
+            let word = word.to_ascii_lowercase();
+            matches!(word.as_str(), "bin" | "oct" | "dec" | "hexadecimal")
+                || BASES.iter().any(|b| b.1 == word)
+        })
+        .count()
+}
+
+/// The base a query ends by asking for.
+fn target(query: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    let mut words = query.rsplit(' ');
+    let last = words.next()?;
+    let convert = words.next()?;
+    BASES.iter().find(|b| b.1 == last && CONVERT.contains(&convert))
 }
 
 /// `0XFF` to `0xFF`: fend only reads lower-case prefixes.
@@ -112,7 +141,9 @@ fn lower_prefixes(word: &str) -> String {
     let mut before = [' ', ' '];
     word.chars()
         .map(|c| {
-            let prefix = before[1] == '0' && !before[0].is_ascii_alphanumeric();
+            // `1.0B` is a byte count, not a prefix.
+            let prefix =
+                before[1] == '0' && !(before[0].is_ascii_alphanumeric() || matches!(before[0], '.' | ','));
             before = [before[1], c];
             if prefix && matches!(c, 'X' | 'B' | 'O') {
                 c.to_ascii_lowercase()
@@ -192,29 +223,47 @@ fn run(input: &str, prefix: &str, deadline: &Deadline) -> Option<(bool, String, 
         .then(|| (approximate, value, unit.to_string()))
 }
 
-/// `200 - 15%` as a desktop calculator reads it: 15% of what comes before. fend would subtract
-/// 0.15. `None` unless the query ends in `+ N%` or `- N%` after a complete expression.
-fn percentage(query: &str, deadline: &Deadline) -> Option<String> {
+/// Splits a trailing `+ N%` or `- N%` off a query: (what comes before, sign, N).
+fn split_percentage(query: &str) -> Option<(&str, char, &str)> {
     let rest = query.strip_suffix('%')?.trim_end();
     let head = rest.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',');
     let number = &rest[head.len()..];
     let head = head.trim_end();
     let sign = head.chars().last().filter(|c| matches!(c, '+' | '-'))?;
     let amount = &head[..head.len() - 1];
-    // `2e-5` is one number.
-    let exponent = amount.strip_suffix(['e', 'E']).is_some_and(|a| a.ends_with(|c: char| c.is_ascii_digit()));
+    // `2e-5` is one number; in `0x1e+1` the `e` is a hex digit.
+    let exponent = amount.strip_suffix(['e', 'E']).is_some_and(|a| {
+        let digits = a.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '.');
+        let mantissa = &a[digits.len()..];
+        !mantissa.is_empty() && mantissa.chars().all(|c| c.is_ascii_digit() || c == '.')
+    });
     let amount = amount.trim_end();
     let open = amount.matches('(').count() != amount.matches(')').count();
-    if number.is_empty() || exponent || open {
+    let valid = !number.is_empty() && number.matches('.').count() <= 1 && !exponent && !open;
+    valid.then_some((amount, sign, number))
+}
+
+/// `200 - 15%` as a desktop calculator reads it: 15% of what comes before, left to right. fend
+/// would subtract 0.15. `None` unless the query ends this way after a complete expression.
+fn percentage(query: &str, deadline: &Deadline) -> Option<String> {
+    let mut start = query;
+    let mut steps = Vec::new();
+    // Each step shortens `start`, so the query length bounds them.
+    while let Some((amount, sign, number)) = split_percentage(start) {
+        steps.push(format!("; amount = amount {sign} amount * {number} / 100"));
+        start = amount;
+    }
+    if steps.is_empty() {
         return None;
     }
     // Complete on its own, and not itself a percentage.
-    let (_, value, unit) = run(amount, "", deadline)?;
+    let (_, value, unit) = run(start, "", deadline)?;
     if value.ends_with('%') || unit.contains('%') {
         return None;
     }
+    steps.reverse();
     // A variable, not brackets: they would add a level of nesting.
-    Some(format!("amount = {amount}; amount {sign} amount * {number} / 100"))
+    Some(format!("amount = {start}{}; amount", steps.concat()))
 }
 
 fn evaluate(query: &str) -> Vec<Answer> {
@@ -222,12 +271,7 @@ fn evaluate(query: &str) -> Vec<Answer> {
     let answer = |label: &str, value, unit| Answer { label: label.to_string(), value, unit };
 
     let words: Vec<&str> = query.split(' ').collect();
-    let target = match words[..] {
-        [.., "to" | "in" | "as", last] => {
-            BASES.iter().find(|b| b.1 == last || (b.1 == "hex" && last == "hexadecimal"))
-        }
-        _ => None,
-    };
+    let target = target(query);
     let prefix = target.map_or("", |b| b.2);
     let rewritten = percentage(query, &deadline);
     let input = rewritten.as_deref().unwrap_or(query);
@@ -243,7 +287,8 @@ fn evaluate(query: &str) -> Vec<Answer> {
     // A sum or a number written with a base prefix is shown in the other bases too.
     let converts = words.iter().any(|w| CONVERT.contains(w));
     // `5 in 1` answers 5: nothing was converted.
-    let echo = words.len() == 3 && format!("{value} {unit}").trim_end() == words[0];
+    let number = |text: &str| text.replace(',', "").parse::<f64>().ok();
+    let echo = words.len() == 3 && unit.is_empty() && number(words[0]) == number(&value);
     if converts && target.is_none() && echo {
         return Vec::new();
     }
@@ -456,7 +501,16 @@ mod tests {
         check("100+10 %", &[("", "110", "")]);
         check("10% of 50", &[("", "5", "")]);
         // As fend gives them.
-        for q in ["10%", "5% + 3%", "(100 + 10%", "2e-5%", "2 * -10%", "(100 + 10%)"] {
+        for q in [
+            "10%",
+            "5% + 3%",
+            "(100 + 10%",
+            "2e-5%",
+            "2 * -10%",
+            "(100 + 10%)",
+            "50% + 10% + 10%",
+            "100 + 1.5.5%",
+        ] {
             let deadline = Deadline(Instant::now() + Duration::from_secs(5));
             let plain = run(q, "", &deadline).map(|r| (r.1, r.2));
             let ours = got(q).into_iter().next().map(|r| (r.1, r.2));
@@ -490,12 +544,52 @@ mod tests {
             "Half-Life 2: Episode 1",
             "C-3PO",
             "5 in 1",
+            "2.0 in 1",
+            "007 in 1",
+            "1,000 in 1",
             "2 in 1",
             "1 to 1",
             "5'10\"",
         ] {
             check(q, &[]);
         }
+    }
+
+    #[test]
+    fn bytes_after_a_decimal_stay_bytes() {
+        check("1.0B to bits", &[("", "8", "bits")]);
+        check("10.0B to bits", &[("", "80", "bits")]);
+        check("5.0B * 3", &[("", "15", "B")]);
+    }
+
+    #[test]
+    fn chained_percentages() {
+        check("100 + 10% + 10%", &[("", "121", "")]);
+        check("100 - 10% - 10%", &[("", "81", "")]);
+        check("100 + 5% - 5%", &[("", "99.75", "")]);
+        let longest = format!("100{}", " + 0%".repeat(50));
+        check(&longest, &[("", "100", "")]);
+    }
+
+    #[test]
+    fn hex_ending_in_e_is_not_an_exponent() {
+        assert_eq!(got("0x1e+10%"), got("0x1e + 10%"));
+        assert_eq!(got("0x1e+10%")[0].1, "33");
+    }
+
+    #[test]
+    fn a_base_conversion_must_come_last() {
+        for q in ["5 to binary + 1", "16 to hex + 1", "5 to BIN+1", "(5 to binary) + 1", "hex 5 + 1 to hex"] {
+            check(q, &[]);
+        }
+        check("(5 to binary)", &[("Binary", "0b101", "")]);
+        check("( 16 to HEX )", &[("Hex", "0x10", "")]);
+    }
+
+    #[test]
+    fn superscripts() {
+        check("2² + 1", &[("", "5", "")]);
+        check("2³ + 1", &[("", "9", "")]);
     }
 
     #[test]
