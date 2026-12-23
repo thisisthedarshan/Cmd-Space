@@ -1,0 +1,5 @@
+Component: main
+Origin: Cmd+Space
+Label: Cmd+Space
+Architecture: arm64
+Description: Cmd+Space, a fast launcher

@@ -1,0 +1,38 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Cmd+Space
+Label: Cmd+Space
+Codename: stable
+Date: Wed, 23 Dec 2026 16:46:46 UTC
+Architectures: amd64 arm64
+Components: main
+Description: Cmd+Space, a fast launcher
+MD5Sum:
+ 9e25701c3fb151dfbc1f09a75f19104f 802 main/binary-amd64/Packages
+ 51da270152ee973bdbc57f17cde044fb 546 main/binary-amd64/Packages.gz
+ 8dfe1d9c8a694706edbe853e657f0102 111 main/binary-amd64/Release
+ cd0db94c2616eac5abbd9ba928721753 802 main/binary-arm64/Packages
+ 281663aa0e9be08010eb0ee6888cef2b 547 main/binary-arm64/Packages.gz
+ 85489e2672dfeb36a68aa204dc111f42 111 main/binary-arm64/Release
+SHA1:
+ 687e3382d90fdc47523e640665aba5c4822d4614 802 main/binary-amd64/Packages
+ f2afc1e2c1011ee39440e78536fd02649ff0b383 546 main/binary-amd64/Packages.gz
+ d45b0a899430b9a9ee3897d1903d2e8f38c57ef3 111 main/binary-amd64/Release
+ 07ad5d310e9b6a26067bd2b6d3dac0369543f4b5 802 main/binary-arm64/Packages
+ d575c8ee50d14daa6e9611c04e2e2cac1a24dace 547 main/binary-arm64/Packages.gz
+ 722695da2df4e1f65e101e1b17ddf1a7318bf307 111 main/binary-arm64/Release
+SHA256:
+ e0217b45eb7100c8a2019ad81e86d36d18f03ca6aa2c1c2709f7082ddc873d30 802 main/binary-amd64/Packages
+ f3f4f50713565c9450f6bc8f1996473511921dcdf30a51032b3b7f645547de85 546 main/binary-amd64/Packages.gz
+ 7ad10a7c766b48bdda2ff514b7178bb882e6a2383bfe2c7092fe29de902f1503 111 main/binary-amd64/Release
+ 746b6d26ab299a595fc08f6b217943faca7b7da4f7457c602934d661ee0e3cf9 802 main/binary-arm64/Packages
+ cb15b22c930b7fdbf3f60b5cc21a2e8ea6787860628cbc73a3157626d782aaa7 547 main/binary-arm64/Packages.gz
+ 6cb6f0821129e3f99920445ee2f15d92b2f046221c21aa7a410509ca748e5f51 111 main/binary-arm64/Release
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQQxmIw1/7kLDmbKBfJC3u/1K63hqAUCayv69gAKCRBC3u/1K63h
+qH0hAP9vDqlTQ6xtO3Y+A4yt2oGk3kqRa3WaiK5sk1lwgnJfWQEA4wn6BOht9wzu
+yc4rfGskXs++MT9OTKcORqSC11LG9Ak=
+=CTK9
+-----END PGP SIGNATURE-----

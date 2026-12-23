@@ -1,0 +1,19 @@
+Package: cmdspace
+Version: 0.1.0-1
+Architecture: amd64
+Homepage: https://github.com/thisisthedarshan/Cmd-Space
+Maintainer: Darshan <thisisthedarshan@users.noreply.github.com>
+Installed-Size: 24438
+Depends: libc6 (>= 2.34), libfontconfig1, libglib2.0-bin, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libxkbcommon0
+Recommends: xwayland
+Priority: optional
+Section: utils
+Filename: pool/main/c/cmdspace/cmdspace_0.1.0-1_amd64.deb
+Size: 7585536
+SHA256: 79a3dac94275394a0b6caebeeeafcbbcf9c5d21b38cc3d303ba487f9950cf0cf
+SHA1: 0cf63e0ab4283efa746d0002aac006837e227a1b
+MD5sum: 5d48a61c024f54d0e48cbd12200d364b
+Description: A fast Command+Space launcher for Linux and Windows
+ Press a hotkey, type a few letters, and open an app, do a sum or convert
+ between decimal, hex, binary and octal.
+
