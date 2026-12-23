@@ -1,6 +1,6 @@
 //! Whether something blurs the background behind our window.
 
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{collections::HashMap, path::Path, sync::mpsc, thread, time::Duration};
 
 use zbus::{blocking::connection::Builder, zvariant::OwnedValue};
 
@@ -12,18 +12,30 @@ const SCHEMA: &str = "org.gnome.shell.extensions.blur-my-shell.applications";
 /// Our window class in lower case and our title, which the extension's lists are matched against.
 const CLASS: &str = "cmdspace";
 const TITLE: &str = "Cmd+Space";
+/// How long a question to the desktop may take.
+const LIMIT: Duration = Duration::from_secs(1);
 
 pub fn current() -> Glass {
-    blur_my_shell().unwrap_or(Glass::Solid)
+    within_limit(blur_my_shell).flatten().unwrap_or(Glass::Solid)
 }
 
 pub fn high_contrast() -> bool {
-    gsettings(&["get", "org.gnome.desktop.a11y.interface", "high-contrast"], &[])
-        .is_ok_and(|value| value == "true")
+    within_limit(|| {
+        gsettings(&["get", "org.gnome.desktop.a11y.interface", "high-contrast"], &[])
+            .is_ok_and(|value| value == "true")
+    })
+    .unwrap_or(false)
+}
+
+/// Gives up on a stuck desktop: neither `gsettings` nor connecting to D-Bus has a time limit.
+fn within_limit<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, result) = mpsc::channel();
+    thread::spawn(move || done.send(job()));
+    result.recv_timeout(LIMIT).ok()
 }
 
 fn blur_my_shell() -> Option<Glass> {
-    let bus = Builder::session().ok()?.method_timeout(Duration::from_secs(1)).build().ok()?;
+    let bus = Builder::session().ok()?.method_timeout(LIMIT).build().ok()?;
     let reply = bus
         .call_method(
             Some("org.gnome.Shell"),
@@ -50,34 +62,47 @@ fn blur_my_shell() -> Option<Glass> {
         args.extend(["get", SCHEMA, key].map(Into::into));
         gsettings(&args, &[]).ok()
     };
-    Some(decide(
+    let settings = Settings {
         active,
-        get("blur")? == "true",
-        get("enable-all")? == "true",
-        &strings(&get("whitelist")?),
-        &strings(&get("blacklist")?),
-        get("corner-radius")?.parse().ok()?,
-    ))
+        blur: get("blur")? == "true",
+        enable_all: get("enable-all")? == "true",
+        whitelist: strings(&get("whitelist")?),
+        blacklist: strings(&get("blacklist")?),
+        dynamic_opacity: get("dynamic-opacity")? == "true",
+        opacity: get("opacity")?.parse().ok()?,
+        radius: get("corner-radius")?.parse().ok()?,
+    };
+    Some(settings.glass())
 }
 
-/// The extension's own rules for which windows it blurs.
-fn decide(
+/// What the extension is set to do with application windows.
+struct Settings {
     active: bool,
     blur: bool,
     enable_all: bool,
-    whitelist: &[String],
-    blacklist: &[String],
+    whitelist: Vec<String>,
+    blacklist: Vec<String>,
+    dynamic_opacity: bool,
+    opacity: i32,
     radius: f32,
-) -> Glass {
-    let ours = |entry: &String| match entry.strip_prefix("title:") {
-        Some(pattern) => matches(pattern, TITLE),
-        None => matches(entry, CLASS),
-    };
-    let listed = if enable_all { !blacklist.iter().any(ours) } else { whitelist.iter().any(ours) };
-    if active && blur && listed {
-        Glass::Live { radius }
-    } else {
-        Glass::Solid
+}
+
+impl Settings {
+    /// Live only if our window is blurred by the extension's own rules and stays that way
+    /// while focused (`dynamic-opacity` removes the blur then), with our colours not faded
+    /// (`opacity` below 255 thins the tint and text below readable contrast).
+    fn glass(&self) -> Glass {
+        let ours = |entry: &String| match entry.strip_prefix("title:") {
+            Some(pattern) => matches(pattern, TITLE),
+            None => matches(entry, CLASS),
+        };
+        let listed =
+            if self.enable_all { !self.blacklist.iter().any(ours) } else { self.whitelist.iter().any(ours) };
+        if self.active && self.blur && listed && !self.dynamic_opacity && self.opacity == 255 {
+            Glass::Live { radius: self.radius }
+        } else {
+            Glass::Solid
+        }
     }
 }
 
@@ -105,6 +130,7 @@ fn matches(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     const LIVE: Glass = Glass::Live { radius: 15.0 };
 
@@ -112,23 +138,53 @@ mod tests {
         entries.iter().map(|&e| e.to_owned()).collect()
     }
 
-    #[test]
-    fn every_combination() {
-        for bits in 0..32 {
-            let [active, blur, all, white, black] = [1, 2, 4, 8, 16].map(|bit| bits & bit != 0);
-            let entry = |on: bool| list(if on { &["cmdspace"] } else { &["Plank"] });
-            let live = active && blur && if all { !black } else { white };
-            assert_eq!(
-                decide(active, blur, all, &entry(white), &entry(black), 15.0),
-                if live { LIVE } else { Glass::Solid },
-                "{bits:05b}"
-            );
+    /// Settings under which our window is blurred.
+    fn blurred() -> Settings {
+        Settings {
+            active: true,
+            blur: true,
+            enable_all: false,
+            whitelist: list(&["cmdspace"]),
+            blacklist: Vec::new(),
+            dynamic_opacity: false,
+            opacity: 255,
+            radius: 15.0,
         }
     }
 
     #[test]
+    fn every_combination() {
+        for bits in 0..128 {
+            let [active, blur, enable_all, white, black, dynamic_opacity, opaque] =
+                [1, 2, 4, 8, 16, 32, 64].map(|bit| bits & bit != 0);
+            let entry = |on: bool| list(if on { &["cmdspace"] } else { &["Plank"] });
+            let settings = Settings {
+                active,
+                blur,
+                enable_all,
+                whitelist: entry(white),
+                blacklist: entry(black),
+                dynamic_opacity,
+                opacity: if opaque { 255 } else { 254 },
+                radius: 15.0,
+            };
+            let listed = if enable_all { !black } else { white };
+            let live = active && blur && listed && !dynamic_opacity && opaque;
+            assert_eq!(settings.glass(), if live { LIVE } else { Glass::Solid }, "{bits:07b}");
+        }
+    }
+
+    #[test]
+    fn slow_check_is_abandoned() {
+        let started = Instant::now();
+        assert_eq!(within_limit(|| thread::sleep(LIMIT * 3)), None);
+        assert!(started.elapsed() < LIMIT * 2);
+        assert_eq!(within_limit(|| 7), Some(7));
+    }
+
+    #[test]
     fn patterns_match_class_or_title_without_case() {
-        let listed = |entry: &str| decide(true, true, false, &list(&[entry]), &[], 15.0) == LIVE;
+        let listed = |entry: &str| Settings { whitelist: list(&[entry]), ..blurred() }.glass() == LIVE;
         for entry in [
             "cmdspace",
             "CmdSpace",
@@ -160,6 +216,7 @@ mod tests {
             assert!(!listed(entry), "{entry}");
         }
         let blocked = list(&["Plank", "title:*space"]);
-        assert_eq!(decide(true, true, true, &[], &blocked, 15.0), Glass::Solid);
+        let settings = Settings { enable_all: true, blacklist: blocked, ..blurred() };
+        assert_eq!(settings.glass(), Glass::Solid);
     }
 }

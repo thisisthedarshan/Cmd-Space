@@ -1,6 +1,6 @@
 //! Starting at login.
 
-use std::{env, fs, io, path::Path};
+use std::{env, fs, io, io::Write, path::Path};
 
 use crate::config;
 
@@ -24,7 +24,12 @@ fn set_at(entry: &Path, program: &Path, on: bool) -> io::Result<()> {
     let program = program.to_str().filter(|p| !p.contains('\n')).ok_or(io::ErrorKind::InvalidData)?;
     let text = format!("[Desktop Entry]\nType=Application\nName=Cmd+Space\nExec={}\n", exec_value(program));
     fs::create_dir_all(entry.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    fs::write(entry, text)
+    // Written beside it and swapped in, so a full disk never leaves a cut-off entry.
+    let temporary = entry.with_extension("new");
+    let mut file = fs::File::create(&temporary)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&temporary, entry)
 }
 
 /// One argument of an `Exec` line, escaped as the Desktop Entry Specification asks: first for
@@ -63,6 +68,17 @@ mod tests {
         set_at(&entry, Path::new("/usr/bin/cmdspace"), false).unwrap();
         assert!(!entry.exists());
         set_at(&entry, Path::new("/usr/bin/cmdspace"), false).unwrap();
+    }
+
+    #[test]
+    fn failed_write_keeps_the_old_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("cmdspace.desktop");
+        fs::write(&entry, "old").unwrap();
+        // A folder in the way of the temporary file makes the write fail.
+        fs::create_dir(dir.path().join("cmdspace.new")).unwrap();
+        assert!(set_at(&entry, Path::new("/usr/bin/cmdspace"), true).is_err());
+        assert_eq!(fs::read_to_string(&entry).unwrap(), "old");
     }
 
     #[test]

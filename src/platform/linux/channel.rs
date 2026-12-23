@@ -44,7 +44,8 @@ fn socket_path() -> io::Result<PathBuf> {
 }
 
 /// The exchange runs on its own thread because connecting to a Unix socket has no timeout:
-/// a stuck copy with a full queue would hang us.
+/// a stuck copy with a full queue would hang us. False can also mean no answer within
+/// `SEND_LIMIT`, in which case the command may still run later.
 fn send_to(path: &Path, command: &str) -> bool {
     let (path, command) = (path.to_owned(), command.to_owned());
     let (done, taken) = mpsc::channel();
@@ -92,6 +93,8 @@ fn listen_at(path: &Path, on: impl Fn(String) + Send + 'static) -> io::Result<()
 }
 
 fn serve(mut stream: UnixStream, on: &impl Fn(String)) -> io::Result<()> {
+    // shortcut: the limit is per read, so a trickling client can hold us for up to 17 of them;
+    // only the user's own programs can reach the socket, bound the whole message if that changes.
     stream.set_read_timeout(Some(READ_LIMIT))?;
     let mut message = String::new();
     (&stream).take(MAX_LEN as u64 + 1).read_to_string(&mut message)?;
