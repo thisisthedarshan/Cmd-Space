@@ -171,8 +171,7 @@ impl Shortcuts {
 
     /// Fills in our entry, then lists it, so GNOME never sees a half-written one.
     fn bind(&self, accel: &str) -> Result<(), String> {
-        let exe = env::current_exe().map_err(|error| error.to_string())?;
-        let command = command(exe.to_str().ok_or("the program's path is not valid text")?);
+        let command = command(&super::installed_program().map_err(|error| error.to_string())?);
         let entry = entry(OURS);
         for (key, value) in [("name", "Cmd+Space"), ("command", &command), ("binding", accel)] {
             self.write([&entry, key], &quote(value))?;
@@ -254,8 +253,6 @@ fn has_super_space(used: &[String]) -> bool {
 
 /// What GNOME runs, quoted the way GLib splits a command line.
 pub fn command(exe: &str) -> String {
-    // Linux adds this when an upgrade replaced the program while it runs.
-    let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
     format!("'{}' toggle", exe.replace('\'', r"'\''"))
 }
 
@@ -751,7 +748,6 @@ mod tests {
     fn command_is_quoted_for_glib() {
         assert_eq!(command("/usr/bin/cmdspace"), "'/usr/bin/cmdspace' toggle");
         assert_eq!(command("/home/a b/it's/cmdspace"), r"'/home/a b/it'\''s/cmdspace' toggle");
-        assert_eq!(command("/usr/bin/cmdspace (deleted)"), "'/usr/bin/cmdspace' toggle");
     }
 
     #[test]

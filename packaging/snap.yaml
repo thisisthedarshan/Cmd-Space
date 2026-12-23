@@ -1,0 +1,13 @@
+name: cmdspace
+version: '@VERSION@'
+summary: A fast Command+Space launcher
+description: Press a hotkey, type a few letters, and open an app or do a sum.
+license: Apache-2.0
+base: core24
+# It opens your other apps and sets a GNOME shortcut, which a confined snap may not do.
+confinement: classic
+grade: stable
+architectures: [@CPU@]
+apps:
+  cmdspace:
+    command: bin/cmdspace

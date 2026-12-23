@@ -6,11 +6,40 @@ pub mod hotkey;
 pub mod window;
 
 use rustix::process::{setrlimit, Resource, Rlimit};
-use std::{ffi::OsStr, io, path::PathBuf, process::Command};
+use std::{
+    env,
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 /// Starts this same version again, even after an upgrade has replaced the file.
 pub fn this_program() -> PathBuf {
     "/proc/self/exe".into()
+}
+
+/// The path that will still start this program later, for the hotkey and the login entry.
+pub fn installed_program() -> io::Result<String> {
+    let exe = env::current_exe()?.into_os_string().into_string().map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(lasting(&exe, |name| env::var(name).ok()))
+}
+
+fn lasting(exe: &str, var: impl Fn(&str) -> Option<String>) -> String {
+    // Other programs we were started from can leave these behind, so they must match where we are.
+    let inside = |name: &str| var(name).is_some_and(|dir| !dir.is_empty() && Path::new(exe).starts_with(dir));
+    if inside("APPDIR") {
+        // An AppImage runs from a folder that is new each time.
+        if let Some(image) = var("APPIMAGE") {
+            return image;
+        }
+    }
+    if inside("SNAP") {
+        // The real path has the snap's revision in it.
+        return "/snap/bin/cmdspace".into();
+    }
+    // Linux adds this when an upgrade replaced the program while it runs.
+    exe.strip_suffix(" (deleted)").unwrap_or(exe).into()
 }
 
 /// Lets the system end this process when it takes too much memory or processor time.
@@ -83,6 +112,20 @@ fn quote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saved_path_outlives_updates_and_restarts() {
+        let vars = |name: &str| match name {
+            "APPDIR" => Some("/tmp/.mount_cmdABC".to_owned()),
+            "APPIMAGE" => Some("/home/me/Cmd Space.AppImage".to_owned()),
+            "SNAP" => Some("/snap/cmdspace/7".to_owned()),
+            _ => None,
+        };
+        assert_eq!(lasting("/usr/bin/cmdspace", vars), "/usr/bin/cmdspace");
+        assert_eq!(lasting("/usr/bin/cmdspace (deleted)", vars), "/usr/bin/cmdspace");
+        assert_eq!(lasting("/tmp/.mount_cmdABC/usr/bin/cmdspace", vars), "/home/me/Cmd Space.AppImage");
+        assert_eq!(lasting("/snap/cmdspace/7/bin/cmdspace", vars), "/snap/bin/cmdspace");
+    }
 
     #[test]
     fn reads_quoted_strings() {

@@ -1,0 +1,7 @@
+Origin: Cmd+Space
+Label: Cmd+Space
+Codename: stable
+Architectures: amd64 arm64
+Components: main
+Description: Cmd+Space, a fast launcher
+SignWith: @KEY@

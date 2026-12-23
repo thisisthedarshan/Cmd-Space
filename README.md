@@ -16,13 +16,44 @@ To change the hotkey, theme, glass or start at login, type `settings` and choose
 
 ## Installing
 
-Build the package on Ubuntu or Debian, then install it:
+### Ubuntu and Debian
+
+Add our apt repository once, and updates arrive with the rest of your system.
+
+1. Get the public key that our packages are signed with:
+
+   ```bash
+   sudo install -d /etc/apt/keyrings
+   curl -fsSL https://thisisthedarshan.github.io/Cmd-Space/cmdspace-archive-keyring.pgp | sudo tee /etc/apt/keyrings/cmdspace-archive-keyring.pgp > /dev/null
+   ```
+
+   To check it, run `gpg --show-keys /etc/apt/keyrings/cmdspace-archive-keyring.pgp`. The fingerprint must be `31988C35FFB90B0E66CA05F242DEEFF52BADE1A8`.
+
+2. Add the repository. The key is trusted for this repository only:
+
+   ```bash
+   curl -fsSL https://thisisthedarshan.github.io/Cmd-Space/cmdspace.sources | sudo tee /etc/apt/sources.list.d/cmdspace.sources > /dev/null
+   ```
+
+3. Install:
+
+   ```bash
+   sudo apt update
+   sudo apt install cmdspace
+   ```
+
+### Fedora and RHEL
 
 ```bash
-cargo install cargo-deb
-make package
-sudo apt install ./target/debian/cmdspace_*.deb
+sudo dnf copr enable thisisthedarshan/cmdspace
+sudo dnf install cmdspace
 ```
+
+### Other distributions
+
+Download the AppImage from the [releases](https://github.com/thisisthedarshan/Cmd-Space/releases), make it executable and open it. Keep it in one place, because the hotkey opens it from there.
+
+### First start
 
 Open Cmd+Space from your apps once to choose the hotkey.
 
@@ -60,21 +91,15 @@ Turn off "Start Cmd+Space when I log in" in the settings and give your shortcuts
 ```bash
 cmdspace reset-shortcuts
 pkill -x cmdspace
-sudo apt remove cmdspace
+sudo apt remove cmdspace   # on Fedora: sudo dnf remove cmdspace
 ```
 
 ## Building
 
-You need [Rust](https://rustup.rs). Then:
-
-```bash
-make build     # release build
-make test      # formatting, lints and tests
-make package   # native package for your system (.deb for now)
-```
+With [Rust](https://rustup.rs), `make` builds the program and `make package` the package for your system. [BUILDING.md](BUILDING.md) has the other formats, ARM, and how releases are made.
 
 ## Licence
 
-Apache-2.0. The user interface is made with [Slint](https://slint.dev).
+Apache-2.0. The user interface is made with [Slint](https://slint.dev). [THIRD-PARTY-LICENCES](THIRD-PARTY-LICENCES) lists the libraries inside the program and their licences.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)

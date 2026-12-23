@@ -6,6 +6,10 @@ pub fn this_program() -> PathBuf {
     env::current_exe().unwrap_or_default()
 }
 
+pub fn installed_program() -> io::Result<String> {
+    Ok(env::current_exe()?.display().to_string())
+}
+
 /// Refuses, so no icon is drawn without limits.
 pub fn limit_this_process() -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())

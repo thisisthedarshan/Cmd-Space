@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>Cmd+Space for Linux</title>
+<style>
+  body { font: 1.05rem/1.6 system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
+  pre { overflow-x: auto; padding: 1rem; border: 1px solid #8886; border-radius: .6rem; }
+</style>
+<h1>Cmd+Space</h1>
+<p>A fast launcher for Linux: press a hotkey, type a few letters, and open an app or do a sum.</p>
+<h2>Ubuntu and Debian</h2>
+<pre>sudo install -d /etc/apt/keyrings
+curl -fsSL https://thisisthedarshan.github.io/Cmd-Space/cmdspace-archive-keyring.pgp | sudo tee /etc/apt/keyrings/cmdspace-archive-keyring.pgp > /dev/null
+curl -fsSL https://thisisthedarshan.github.io/Cmd-Space/cmdspace.sources | sudo tee /etc/apt/sources.list.d/cmdspace.sources > /dev/null
+sudo apt update
+sudo apt install cmdspace</pre>
+<p>The signing key's fingerprint is <code>31988C35FFB90B0E66CA05F242DEEFF52BADE1A8</code>.</p>
+<p>Other downloads and the source code are on <a href="https://github.com/thisisthedarshan/Cmd-Space">GitHub</a>.</p>
+<p><a href="https://slint.dev"><img alt="Made with Slint" src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" height="90"></a></p>
+</html>

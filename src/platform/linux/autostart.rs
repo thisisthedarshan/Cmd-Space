@@ -1,17 +1,14 @@
 //! Starting at login.
 
-use std::{env, fs, io, io::Write, path::Path};
+use std::{fs, io, io::Write, path::Path};
 
 use crate::config;
 
 pub fn set(on: bool) -> io::Result<()> {
     let config = config::config_dir();
     let base = config.parent().ok_or(io::ErrorKind::NotFound)?;
-    let program = env::current_exe()?;
-    // Linux adds this to the name once an upgrade has replaced the running program.
-    let program = program.to_str().ok_or(io::ErrorKind::InvalidData)?;
-    let program = program.strip_suffix(" (deleted)").unwrap_or(program);
-    set_at(&base.join("autostart/cmdspace.desktop"), Path::new(program), on)
+    let program = super::installed_program()?;
+    set_at(&base.join("autostart/cmdspace.desktop"), Path::new(&program), on)
 }
 
 fn set_at(entry: &Path, program: &Path, on: bool) -> io::Result<()> {

@@ -858,7 +858,7 @@ fn hotkey_label(accel: &str) -> String {
 
 /// What to bind by hand on desktops where we cannot set the hotkey.
 fn manual_command() -> String {
-    let program = std::env::current_exe().map_or("cmdspace".into(), |path| path.display().to_string());
+    let program = platform::installed_program().unwrap_or("cmdspace".into());
     hotkey::command(&program)
 }
 

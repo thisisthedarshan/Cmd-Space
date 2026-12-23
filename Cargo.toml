@@ -45,8 +45,10 @@ debug = "line-tables-only"
 maintainer = "Darshan <thisisthedarshan@users.noreply.github.com>"
 section = "utils"
 copyright = "2026, Darshan"
+license-file = ["THIRD-PARTY-LICENCES", "0"]
+# $auto finds nothing when building for another kind of computer, so the C library is named too.
 # The program loads the X11 and font libraries at runtime, so they cannot be detected.
-depends = "$auto, libglib2.0-bin, libfontconfig1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
+depends = "$auto, libc6 (>= 2.34), libglib2.0-bin, libfontconfig1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
 recommends = "xwayland"
 extended-description = "Press a hotkey, type a few letters, and open an app, do a sum or convert between decimal, hex, binary and octal."
 assets = [
@@ -54,3 +56,29 @@ assets = [
     ["assets/cmdspace.desktop", "usr/share/applications/", "644"],
     ["assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/cmdspace.svg", "644"],
 ]
+
+[package.metadata.generate-rpm]
+summary = "A fast Command+Space launcher"
+license = "Apache-2.0 AND LicenseRef-Slint-Royalty-free-2.0"
+assets = [
+    { source = "target/release/cmdspace", dest = "/usr/bin/cmdspace", mode = "755" },
+    { source = "assets/cmdspace.desktop", dest = "/usr/share/applications/cmdspace.desktop", mode = "644" },
+    { source = "assets/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/cmdspace.svg", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/cmdspace/LICENSE", mode = "644" },
+    { source = "THIRD-PARTY-LICENCES", dest = "/usr/share/licenses/cmdspace/THIRD-PARTY-LICENCES", mode = "644" },
+]
+
+# As above: loaded at runtime. By file name, because Fedora and openSUSE name the packages differently.
+[package.metadata.generate-rpm.requires]
+"/usr/bin/gapplication" = "*"
+"/usr/bin/gsettings" = "*"
+"libX11-xcb.so.1()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libfontconfig.so.1()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+
+[package.metadata.generate-rpm.recommends]
+xorg-x11-server-Xwayland = "*"

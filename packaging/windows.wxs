@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- UpgradeCode must never change: it is how a new version finds and replaces the old one. -->
+  <Product Id="*" Name="Cmd+Space" Language="1033" Version="$(var.Version)" Manufacturer="Darshan" UpgradeCode="7D6BB1A7-0A0B-4B52-9E0E-6E0C2B1B7C54">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Cmd+Space is already installed." />
+    <Media Id="1" Cabinet="cmdspace.cab" EmbedCab="yes" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="CmdSpace">
+          <Component Id="Program" Guid="2F0C8B0E-3C39-4C0B-8B4B-0D3B5C7F5C11" Win64="yes">
+            <File Id="Exe" Name="cmdspace.exe" Source="$(var.Exe)" KeyPath="yes">
+              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Cmd+Space" Advertise="yes" />
+            </File>
+          </Component>
+          <Component Id="Licences" Guid="5B1E7F42-64C5-4E0F-9A53-9A2D7C1E6B22" Win64="yes">
+            <File Id="Licence" Name="LICENSE.txt" Source="LICENSE" KeyPath="yes" />
+            <File Id="ThirdParty" Name="THIRD-PARTY-LICENCES.txt" Source="THIRD-PARTY-LICENCES" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+    <Feature Id="All">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="Licences" />
+    </Feature>
+  </Product>
+</Wix>
