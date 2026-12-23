@@ -1,0 +1,325 @@
+import { Theme } from "theme.slint";
+
+export struct Row {
+    title: string,
+    label: string,
+    unit: string,
+    icon: image,
+    has-icon: bool,
+    action-hint: string,
+}
+
+/// A rounded outline lit from the top left. A rectangle's border can only be one colour.
+component Rim inherits Path {
+    in property <length> corner;
+    in property <length> inset;
+    in property <float> strength: 1;
+    property <float> near: inset / 1px;
+    property <float> right: self.width / 1px - near;
+    property <float> bottom: self.height / 1px - near;
+    property <float> r: max(0, (corner - inset) / 1px);
+
+    function lit(share: float) -> color {
+        Theme.rim.transparentize(1 - share * strength)
+    }
+
+    fit: preserve;
+    stroke-width: 1px;
+    stroke: @linear-gradient(135deg, lit(1) 0%, lit(0.3) 35%, lit(0.15) 70%, lit(0.5) 100%);
+
+    MoveTo { x: root.near + root.r; y: root.near; }
+    LineTo { x: root.right - root.r; y: root.near; }
+    ArcTo { x: root.right; y: root.near + root.r; radius-x: root.r; radius-y: root.r; sweep: true; }
+    LineTo { x: root.right; y: root.bottom - root.r; }
+    ArcTo { x: root.right - root.r; y: root.bottom; radius-x: root.r; radius-y: root.r; sweep: true; }
+    LineTo { x: root.near + root.r; y: root.bottom; }
+    ArcTo { x: root.near; y: root.bottom - root.r; radius-x: root.r; radius-y: root.r; sweep: true; }
+    LineTo { x: root.near; y: root.near + root.r; }
+    ArcTo { x: root.near + root.r; y: root.near; radius-x: root.r; radius-y: root.r; sweep: true; }
+    Close { }
+}
+
+component Glass inherits Rectangle {
+    // The tint is where text is hardest to read, so the gradient only goes from there to more opaque.
+    property <color> deep: Theme.tint.with-alpha(Theme.live ? 0.72 : 1);
+
+    border-radius: min(Theme.radius, self.height / 2);
+    background: @linear-gradient(180deg, Theme.dark ? Theme.tint : deep 0%, Theme.dark ? deep : Theme.tint 100%);
+    // Light glass needs an outline to stand out from a white page.
+    border-width: Theme.dark ? 0px : 1px;
+    border-color: #00000026;
+
+    // The slab's thickness: light caught inside the edge, fading inwards.
+    for share[i] in [0.16, 0.11, 0.07, 0.03]: Rim {
+        corner: parent.border-radius;
+        inset: 1.5px + i * 1.5px;
+        stroke-width: 1.5px;
+        strength: share;
+    }
+    Rim {
+        corner: parent.border-radius;
+        inset: Theme.dark ? 0.5px : 1.5px;
+    }
+}
+
+/// The square at the start of a row: the app's icon, a sign for math, or a plain shape.
+component Tile inherits Rectangle {
+    in property <Row> hit;
+    in property <bool> math;
+
+    width: 32px;
+    height: 32px;
+
+    if hit.has-icon: Image {
+        width: 100%;
+        height: 100%;
+        source: hit.icon;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    if !hit.has-icon: Rectangle {
+        border-radius: 9px;
+        background: Theme.text.with-alpha(0.12);
+
+        if math: Text {
+            text: hit.label == "≈" ? "≈" : "=";
+            color: Theme.text;
+            font-size: 20px;
+            accessible-role: none;
+        }
+        if !math: Rectangle {
+            width: 12px;
+            height: 12px;
+            border-radius: 4px;
+            border-width: 1.5px;
+            border-color: Theme.text-dim;
+        }
+    }
+}
+
+/// Small text after a large value, moved down to sit on the same baseline.
+component Beside inherits VerticalLayout {
+    in property <length> value-size;
+    in property <length> size;
+    in property <string> text;
+    in property <color> color;
+    padding-top: max(0px, value-size - size) * 0.78;
+    Text {
+        text: root.text;
+        color: root.color;
+        font-size: size;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+component Result inherits Rectangle {
+    in property <Row> hit;
+    in property <bool> selected;
+    callback clicked <=> touch.clicked;
+
+    // Answers are the only rows that are copied, and nothing else sets them apart.
+    property <bool> math: hit.action-hint == "Copy";
+    property <color> dim: selected ? Theme.text-selected-dim : Theme.text-dim;
+
+    height: 48px;
+    border-radius: clamp(Theme.radius - 8px, 6px, self.height / 2);
+    background: selected ? Theme.highlight : transparent;
+    border-width: selected ? 1px : 0px;
+    border-color: Theme.highlight;
+
+    touch := TouchArea { }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 16px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: center;
+            Tile {
+                hit: root.hit;
+                math: root.math;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            title := Text {
+                text: hit.title;
+                color: Theme.text;
+                // Long numbers shrink before they are cut: a 64-bit binary one still fits.
+                font-size: math ? clamp(780px / hit.title.character-count, 12px, 22px) : 16px;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if hit.unit != "": Beside {
+                value-size: title.font-size;
+                text: hit.unit;
+                color: Theme.text;
+                size: 16px;
+            }
+            if hit.label != "" && hit.label != "≈": Beside {
+                value-size: title.font-size;
+                text: hit.label;
+                color: dim;
+                size: 13px;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+
+        if selected: Text {
+            text: hit.action-hint;
+            color: dim;
+            font-size: 13px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+export component SearchWindow inherits Window {
+    in property <[Row]> rows;
+    in-out property <int> selected;
+    out property <string> query <=> input.text;
+    property <string> last-query;
+    callback query-changed(string);
+    callback activated(int);
+    callback dismissed();
+
+    public function reset() {
+        input.text = "";
+        root.last-query = "";
+        root.selected = 0;
+        input.focus();
+    }
+
+    pure function spoken(row: Row) -> string {
+        (row.label != "" ? row.label + " " : "") + row.title + (row.unit != "" ? " " + row.unit : "")
+    }
+
+    title: "Cmd+Space";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 640px;
+    height: content.preferred-height;
+    forward-focus: input;
+
+    Glass { }
+
+    content := VerticalLayout {
+        HorizontalLayout {
+            height: 60px;
+            padding-left: 25px;
+            padding-right: 24px;
+            spacing: 17px;
+
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 22px;
+                    height: 22px;
+                    viewbox-width: 22;
+                    viewbox-height: 22;
+                    stroke: Theme.text-dim;
+                    stroke-width: 2.2px;
+                    stroke-line-cap: round;
+                    MoveTo { x: 16; y: 9.5; }
+                    ArcTo { x: 3; y: 9.5; radius-x: 6.5; radius-y: 6.5; sweep: true; }
+                    ArcTo { x: 16; y: 9.5; radius-x: 6.5; radius-y: 6.5; sweep: true; }
+                    MoveTo { x: 14.3; y: 14.3; }
+                    LineTo { x: 19.5; y: 19.5; }
+                }
+            }
+
+            Rectangle {
+                if input.text == "" && input.preedit-text == "": Text {
+                    x: 3px; // Clear of the caret.
+                    width: 100%;
+                    height: 100%;
+                    text: "Search apps or type a sum";
+                    color: Theme.text-dim;
+                    font-size: 24px;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                input := TextInput {
+                    width: 100%;
+                    height: 100%;
+                    color: Theme.text;
+                    selection-foreground-color: Theme.text;
+                    selection-background-color: Theme.text.with-alpha(0.2);
+                    text-cursor-width: 2px;
+                    font-size: 24px;
+                    line-height-factor: 0.85; // For the caret, which is as tall as the line.
+                    vertical-alignment: center;
+                    accessible-role: text-input;
+                    accessible-label: "Search";
+                    accessible-placeholder-text: "Search apps or type a sum";
+
+                    edited => {
+                        // A huge paste would slow down every key after it, and only 256 characters are searched.
+                        if self.text.character-count > 256 {
+                            self.text = root.last-query;
+                            return;
+                        }
+                        root.last-query = self.text;
+                        root.query-changed(self.text);
+                    }
+                    accepted => {
+                        if root.selected < root.rows.length {
+                            root.activated(root.selected);
+                        }
+                    }
+                    key-pressed(event) => {
+                        if event.text == Key.DownArrow {
+                            root.selected = max(0, min(root.selected + 1, root.rows.length - 1));
+                        } else if event.text == Key.UpArrow {
+                            root.selected = max(0, root.selected - 1);
+                        } else if event.text == Key.Escape {
+                            root.dismissed();
+                        } else if event.text != Key.Tab && event.text != Key.Backtab {
+                            // Tab is swallowed: it would come back here and select all the text.
+                            return reject;
+                        }
+                        accept
+                    }
+                }
+            }
+        }
+
+        if root.rows.length > 0: VerticalLayout {
+            Rectangle {
+                height: 1px;
+                Rectangle {
+                    width: parent.width - 40px;
+                    background: Theme.text.with-alpha(0.12);
+                }
+            }
+            VerticalLayout {
+                padding: 8px;
+                accessible-role: list;
+                // Reads out the selected result as it changes, because the focus stays in the search box.
+                accessible-label: spoken(root.rows[root.selected]);
+                accessible-live-region: polite;
+                accessible-item-count: root.rows.length;
+
+                for row[i] in root.rows: Result {
+                    hit: row;
+                    selected: i == root.selected;
+                    clicked => { root.activated(i); }
+                    accessible-role: list-item;
+                    accessible-label: spoken(row);
+                    accessible-item-index: i;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: self.selected;
+                    accessible-action-default => { root.activated(i); }
+                }
+            }
+        }
+    }
+}

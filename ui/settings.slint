@@ -1,0 +1,381 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+/// Mouse, keyboard and screen reader behaviour for a control that draws itself.
+export component Control inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    out property <bool> has-focus: keys.has-focus;
+    callback clicked();
+
+    forward-focus: keys;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    @children
+    // The focus ring, a little outside the control.
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 2px;
+        border-color: root.has-focus ? Palette.accent-background : transparent;
+    }
+}
+
+export component Push inherits Control {
+    in property <bool> primary;
+    accessible-role: button;
+    height: 32px;
+    border-radius: 8px;
+    border-width: primary ? 0px : 1px;
+    border-color: Theme.control-edge;
+    background: primary ? Palette.accent-background : Theme.control;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.label;
+            color: primary ? #ffffff : Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+export component Tick inherits Control {
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    border-radius: 5px;
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 5px;
+                border-width: root.checked ? 0px : 1.5px;
+                border-color: Theme.text.with-alpha(0.55);
+                background: root.checked ? Palette.accent-background : Theme.control;
+                if root.checked: Path {
+                    viewbox-width: 18;
+                    viewbox-height: 18;
+                    stroke: #ffffff;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M 4.5 9.5 L 7.7 12.7 L 13.5 5.8";
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            color: Theme.text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+/// What to do on a desktop where we cannot set the shortcut ourselves.
+export component ManualShortcut inherits VerticalLayout {
+    in property <string> command;
+    spacing: 10px;
+
+    Text {
+        text: "Cmd+Space cannot set a shortcut on this desktop. In your keyboard settings, add a shortcut that runs this command:";
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: 36px;
+        border-radius: 8px;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Palette.accent-background : Theme.control-edge;
+        background: Theme.control;
+
+        input := TextInput {
+            x: 12px;
+            width: parent.width - 24px;
+            height: 100%;
+            text: root.command;
+            read-only: true;
+            color: Theme.text;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: text-input;
+            accessible-label: "Command to run";
+            accessible-read-only: true;
+        }
+    }
+}
+
+component Section inherits Rectangle {
+    in property <string> title;
+    background: Theme.text.with-alpha(0.05);
+    border-radius: 14px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-weight: 600;
+        }
+        @children
+    }
+}
+
+/// A named row with one choice out of a few.
+component Segments inherits HorizontalLayout {
+    in property <string> title;
+    in property <[string]> names;
+    in property <int> current;
+    callback picked(int);
+
+    Text {
+        text: title;
+        color: Theme.text;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Rectangle {
+        width: 270px;
+        height: 34px;
+        border-radius: 9px;
+        background: Theme.text.with-alpha(0.08);
+        accessible-role: radio-group;
+        accessible-label: title;
+
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 3px;
+            for name[i] in names: Control {
+                label: name;
+                checked: current == i;
+                clicked => { picked(i); }
+                accessible-role: radio-button;
+                accessible-checkable: true;
+                accessible-checked: self.checked;
+                width: (264px - 3px * (names.length - 1)) / names.length;
+                border-radius: 6px;
+                background: self.checked ? Theme.control : transparent;
+                border-width: self.checked ? 1px : 0px;
+                border-color: Theme.control-edge;
+                Text {
+                    text: name;
+                    color: Theme.text;
+                    font-weight: current == i ? 600 : 400;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}
+
+/// Shows the shortcut. Once pressed, it takes the next whole combination.
+component Recorder inherits Rectangle {
+    in property <string> label;
+    callback recorded(string, bool, bool, bool, bool);
+    property <bool> recording;
+
+    height: 36px;
+    border-radius: 8px;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Palette.accent-background : Theme.control-edge;
+    background: Theme.control;
+
+    accessible-role: button;
+    accessible-label: recording ? "Hold Ctrl, Alt or Super and press a key" : "Change the shortcut, now " + (label != "" ? label : "not set");
+    accessible-action-default => { root.start(); }
+
+    function start() {
+        keys.focus();
+        recording = true;
+    }
+
+    TouchArea {
+        clicked => { root.start(); }
+    }
+
+    keys := FocusScope {
+        focus-lost => { root.recording = false; }
+        key-pressed(event) => {
+            if !root.recording {
+                if event.text == Key.Space || event.text == Key.Return {
+                    root.recording = true;
+                    return accept;
+                }
+                return reject;
+            }
+            if event.text == Key.Shift || event.text == Key.ShiftR || event.text == Key.Control || event.text == Key.ControlR || event.text == Key.Alt || event.text == Key.AltGr || event.text == Key.Meta || event.text == Key.MetaR {
+                return accept;
+            }
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                root.recording = false;
+                root.recorded(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.recording = false;
+                return accept;
+            }
+            // Tab still moves on. Other plain keys wait for a modifier.
+            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.recording ? "Hold Ctrl, Alt or Super and press a key" : root.label != "" ? root.label : "Not set";
+            color: Theme.text;
+            font-weight: root.recording ? 400 : 600;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.recording ? "Esc to cancel" : "Change";
+            color: Theme.text-dim;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    in property <string> hotkey-label;
+    in property <bool> hotkey-supported;
+    in property <string> manual-command;
+    in property <string> message;
+    in property <string> glass-status;
+    in property <string> glass-help;
+    in-out property <int> theme;
+    in-out property <bool> solid;
+    in-out property <bool> autostart;
+    callback use-hotkey(string);
+    callback key-pressed(string, bool, bool, bool, bool);
+    callback changed();
+    callback restore-shortcuts();
+
+    title: "Cmd+Space Settings";
+    width: max(560px, content.min-width); // Wider only for an unusually wide font.
+    height: content.preferred-height;
+    default-font-size: 14px;
+
+    content := VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        Section {
+            title: "Shortcut";
+
+            if root.hotkey-supported: VerticalLayout {
+                spacing: 12px;
+                Recorder {
+                    label: root.hotkey-label;
+                    recorded(text, ctrl, alt, shift, meta) => { root.key-pressed(text, ctrl, alt, shift, meta); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Push {
+                        label: "Use Super+Space";
+                        clicked => { root.use-hotkey("<Super>space"); }
+                    }
+                    Push {
+                        label: "Use Ctrl+Space";
+                        clicked => { root.use-hotkey("<Control>space"); }
+                    }
+                    Rectangle { }
+                    Push {
+                        label: "Restore original shortcuts";
+                        accessible-description: "Removes this shortcut and gives your desktop its own back";
+                        clicked => { root.restore-shortcuts(); }
+                    }
+                }
+            }
+            if !root.hotkey-supported: ManualShortcut {
+                command: root.manual-command;
+            }
+            if root.message != "": Text {
+                text: root.message;
+                color: Theme.text;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+        }
+
+        Section {
+            title: "Look";
+
+            Segments {
+                title: "Theme";
+                names: ["System", "Light", "Dark"];
+                current: root.theme;
+                picked(i) => {
+                    root.theme = i;
+                    root.changed();
+                }
+            }
+            Segments {
+                title: "Glass";
+                names: ["Automatic", "Solid"];
+                current: root.solid ? 1 : 0;
+                picked(i) => {
+                    root.solid = i == 1;
+                    root.changed();
+                }
+            }
+            if root.glass-status != "" || root.glass-help != "": VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.glass-status;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                if root.glass-help != "": Text {
+                    text: root.glass-help;
+                    color: Theme.text-dim;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            alignment: start;
+            Tick {
+                label: "Start Cmd+Space when I log in";
+                checked: root.autostart;
+                clicked => {
+                    root.autostart = !root.autostart;
+                    root.changed();
+                }
+            }
+        }
+    }
+}

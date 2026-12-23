@@ -1,0 +1,158 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Control, ManualShortcut, Push, Tick } from "settings.slint";
+
+component Keycap inherits Rectangle {
+    in property <string> text;
+    height: 28px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: Theme.control-edge;
+    background: Theme.control;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+/// One shortcut to choose, with its keys drawn on it.
+component Choice inherits Control {
+    in property <string> modifier;
+    in property <string> note;
+
+    label: modifier + "+Space";
+    accessible-role: radio-button;
+    accessible-description: note;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    border-radius: 14px;
+    background: Theme.text.with-alpha(self.checked ? 0.09 : 0.03);
+    border-width: 1px;
+    border-color: Theme.control-edge;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 6px;
+            Keycap { text: root.modifier; }
+            Keycap { text: "Space"; }
+            Rectangle { }
+            VerticalLayout {
+                alignment: center;
+                // A ring when free, a thick one with a white middle when chosen.
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    border-width: root.checked ? 5.5px : 1.5px;
+                    border-color: root.checked ? Palette.accent-background : Theme.text.with-alpha(0.55);
+                    background: root.checked ? #ffffff : Theme.control;
+                }
+            }
+        }
+        Text {
+            text: root.note;
+            color: Theme.text-dim;
+            font-size: 13px;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+}
+
+export component WelcomeWindow inherits Window {
+    in property <int> layouts;
+    in property <bool> hotkey-supported;
+    in property <string> manual-command;
+    in property <string> message;
+    in-out property <string> accel: layouts > 1 ? "<Control>space" : "<Super>space";
+    in-out property <bool> autostart: true;
+    callback done();
+
+    title: "Welcome to Cmd+Space";
+    width: 480px;
+    height: content.preferred-height;
+    default-font-size: 14px;
+    forward-focus: finish;
+
+    content := VerticalLayout {
+        padding: 28px;
+        spacing: 20px;
+
+        VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: "Welcome to Cmd+Space";
+                color: Theme.text;
+                font-size: 24px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.hotkey-supported ? "Open an app or work out a sum from anywhere. Which shortcut would you like?" : "Open an app or work out a sum from anywhere with one shortcut.";
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.hotkey-supported: VerticalLayout {
+            spacing: 12px;
+            accessible-role: radio-group;
+            accessible-label: "Shortcut";
+            Choice {
+                modifier: "Super";
+                note: root.layouts > 1 ? "Replaces the shortcut that switches between your keyboard layouts." : "Replaces the shortcut that switches keyboard layouts. You have only one layout, so you will not miss it.";
+                checked: root.accel == "<Super>space";
+                clicked => { root.accel = "<Super>space"; }
+            }
+            Choice {
+                modifier: "Ctrl";
+                note: root.layouts > 1 ? "Suggested, because you use Super+Space to switch between your " + root.layouts + " keyboard layouts." : "Leaves your desktop’s own shortcuts as they are.";
+                checked: root.accel == "<Control>space";
+                clicked => { root.accel = "<Control>space"; }
+            }
+        }
+        if !root.hotkey-supported: ManualShortcut {
+            command: root.manual-command;
+        }
+        if root.message != "": Text {
+            text: root.message;
+            color: Theme.text;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            Tick {
+                label: "Start Cmd+Space when I log in";
+                checked: root.autostart;
+                clicked => { root.autostart = !root.autostart; }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 16px;
+            Text {
+                text: "To change this later, search for “settings”.";
+                color: Theme.text-dim;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            finish := Push {
+                label: "Done";
+                primary: true;
+                min-width: 92px;
+                clicked => { root.done(); }
+            }
+        }
+    }
+}

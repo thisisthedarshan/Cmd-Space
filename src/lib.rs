@@ -6,3 +6,6 @@ pub mod search;
 pub mod ui {
     slint::include_modules!();
 }
+
+#[cfg(test)]
+mod ui_tests;

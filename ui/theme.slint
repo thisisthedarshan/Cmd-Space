@@ -1,0 +1,30 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    /// 0 follows the system, 1 is light, 2 is dark.
+    in property <int> mode;
+    /// The system blurs what is behind the window, so the panel is see-through.
+    in property <bool> live;
+    /// Corner radius of the panel. In live mode, the same as the blur behind it.
+    in property <length> radius: 24px;
+
+    // Read from the palette's colours: they still follow the system after an override, its color-scheme does not.
+    property <color> system-background: Palette.background;
+    out property <bool> dark: mode == 2 || (mode == 0 && system-background.red < 128);
+
+    // Text on these reaches 4.5:1 even over pure white and pure black. src/ui_tests.rs checks it.
+    out property <color> tint: dark ? (live ? #0e0f14a8 : #1d1e24fd) : (live ? #fafafda8 : #f6f6f9fd);
+    out property <color> highlight: dark ? #ffffff1a : #00000014;
+    out property <color> text: dark ? #ffffff : #101014;
+    out property <color> text-dim: dark ? #dedfe6 : #34343c;
+    out property <color> text-selected-dim: dark ? #f6f6fa : #24242a;
+    out property <color> rim: dark ? #ffffffb0 : #ffffff;
+
+    // Controls in the ordinary windows.
+    out property <color> control: dark ? #ffffff1f : #ffffff;
+    out property <color> control-edge: dark ? #ffffff38 : #00000030;
+
+    changed mode => {
+        Palette.color-scheme = mode == 1 ? ColorScheme.light : mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+}
