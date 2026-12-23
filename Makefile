@@ -80,7 +80,7 @@ appimage: build | $(DIST)
 	install -m644 assets/cmdspace.desktop $(OUT)/AppDir/cmdspace.desktop
 	install -m644 assets/icon.svg $(OUT)/AppDir/cmdspace.svg
 	ln -sfn usr/bin/cmdspace $(OUT)/AppDir/AppRun
-	ARCH=$(CPU) appimagetool $(OUT)/AppDir $(DIST)/cmdspace-$(VERSION)-$(CPU).AppImage
+	ARCH=$(CPU) appimagetool --mksquashfs-opt -b --mksquashfs-opt 1M --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 $(OUT)/AppDir $(DIST)/cmdspace-$(VERSION)-$(CPU).AppImage
 
 snap: build | $(DIST)
 	$(call need,snap,sudo apt install snapd)
