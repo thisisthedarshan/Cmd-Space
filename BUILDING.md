@@ -60,7 +60,7 @@ Releases need everything in the first table down to `appimage`, plus zig, `cargo
    git push origin v0.1.0 gh-pages
    ```
 
-   Then make a release from the tag on GitHub and attach everything in `target/dist/<version>/`.
+   Then make a release from the tag on GitHub and attach everything in `target/release-<version>/`.
 
 The signing key stays on your computer. To sign with another one, add `SIGN_KEY=...`, and change the fingerprint in `README.md` and `packaging/apt/index.html`.
 

@@ -13,6 +13,8 @@ CPU := $(firstword $(subst -, ,$(TARGET)))
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 OUT := target/$(TARGET)/release
 DIST := target/dist/$(VERSION)
+# Apart from the others, so no test build is published by accident.
+RELEASE := target/release-$(VERSION)
 FORMATS ?= deb rpm appimage
 TARGETS ?= x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 SIGN_KEY ?= 42DEEFF52BADE1A8
@@ -114,9 +116,9 @@ release:
 	@test -z "$$(git status --porcelain)" || { echo "Commit or remove your changes first, so the release matches a commit."; exit 1; }
 	$(MAKE) test licences
 	@git diff --quiet THIRD-PARTY-LICENCES || { echo "THIRD-PARTY-LICENCES was out of date. Commit the new one and try again."; exit 1; }
-	@set -e; for target in $(TARGETS); do $(MAKE) $(FORMATS) TARGET=$$target GLIBC=$(OLD_GLIBC); done
-	cd $(DIST) && sha256sum cmdspace* > SHA256SUMS
-	@echo "Ready to publish, in $(DIST):"; ls $(DIST)
+	@set -e; for target in $(TARGETS); do $(MAKE) $(FORMATS) TARGET=$$target GLIBC=$(OLD_GLIBC) DIST=$(RELEASE); done
+	cd $(RELEASE) && sha256sum cmdspace* > SHA256SUMS
+	@echo "Ready to publish, in $(RELEASE):"; ls $(RELEASE)
 
 apt-repo:
-	packaging/apt/update.sh $(DIST) $(SIGN_KEY)
+	packaging/apt/update.sh $(RELEASE) $(SIGN_KEY)

@@ -31,5 +31,5 @@ cp $here/index.html $here/cmdspace.sources "$site/"
 touch "$site/.nojekyll"
 
 git -C "$site" add --all
-git -C "$site" commit --quiet -m "Publish $(basename "$release")"
+git -C "$site" commit --quiet -m "Publish $(basename "$release" | sed "s/release-//")"
 echo "Ready. Publish it with: git push origin gh-pages"
