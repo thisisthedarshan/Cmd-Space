@@ -39,6 +39,12 @@ On GNOME, the see-through look needs the [Blur my Shell](https://extensions.gnom
 
 Until then, the panel is solid. The settings window shows which look is active.
 
+### What other apps can see
+
+On GNOME, Cmd+Space runs through XWayland, because only there can a window choose its place. Apps with X11 access can see what you type into it and press keys in it while it is open. Do not type passwords there.
+
+It connects to nothing on the internet. What you type is never saved. It keeps your settings and how often you open each app, on your computer only.
+
 ### Uninstalling
 
 Give your shortcuts back first, because a package cannot change your personal settings:

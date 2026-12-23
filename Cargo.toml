@@ -9,6 +9,9 @@ repository = "https://github.com/thisisthedarshan/Cmd-Space"
 [dependencies]
 arboard = { version = "3", default-features = false }
 fend-core = "1.5"
+# The versions Slint uses, so neither is built twice.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+resvg = { version = "0.49", default-features = false, features = ["raster-images"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # "unstable-winit-030" also brings in the window backend for every system.
@@ -39,6 +42,7 @@ debug = "line-tables-only"
 [package.metadata.deb]
 maintainer = "Darshan <thisisthedarshan@users.noreply.github.com>"
 section = "utils"
+copyright = "2026, Darshan"
 # The program loads the X11 and font libraries at runtime, so they cannot be detected.
 depends = "$auto, libglib2.0-bin, libfontconfig1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
 recommends = "xwayland"

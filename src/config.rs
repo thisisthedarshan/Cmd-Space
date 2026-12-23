@@ -3,9 +3,10 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    env, fs, io,
-    io::Write,
+    env, fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    process,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,12 +59,39 @@ fn base_dir(xdg: &str, under_home: &str, windows: &str) -> PathBuf {
     } else {
         absolute(xdg).or_else(|| Some(absolute("HOME")?.join(under_home)))
     };
-    base.unwrap_or_else(env::temp_dir).join("cmdspace")
+    // Not a shared temporary folder, where other users could plant settings.
+    let base = base.unwrap_or_else(|| {
+        eprintln!("cmdspace: your home folder is not known, because HOME is not set");
+        process::exit(1);
+    });
+    base.join("cmdspace")
+}
+
+/// Largest settings or history file read. Real ones are far smaller.
+const MAX_FILE: u64 = 1 << 20;
+
+/// Reads a regular file of at most `limit` bytes. Reading a pipe could wait forever, and a device never end.
+pub fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // O_NONBLOCK: opening a pipe does not wait either.
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, 0o4000);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut data = Vec::new();
+    file.take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(data)
 }
 
 /// Reads a file, or gives the default. A damaged file is copied to `<name>.bad` before it is replaced.
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(bytes) = read(path, MAX_FILE) else {
         return T::default();
     };
     serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -74,8 +102,8 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
 }
 
 /// Writes a whole new file and swaps it in, so a crash never leaves half a file.
-/// shortcut: does not wait for the disk, because a busy hard disk would freeze the window for seconds. On
-/// file systems other than ext4 and btrfs a power cut can lose the file, so sync it there if users report that.
+/// shortcut: does not wait for the disk, because a busy hard disk would freeze the window for seconds. A
+/// power cut within seconds of a save can leave an empty file, which gives the defaults. Sync if users report it.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(dir)?;
@@ -125,6 +153,19 @@ mod tests {
         assert_eq!(load::<Usage>(&path), Usage::default());
         assert_eq!(fs::read_to_string(dir.path().join("usage.bad")).unwrap(), "{ not json");
         assert!(path.exists(), "a missing settings file would bring the first-run screen back");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pipes_devices_and_huge_files_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        assert!(process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+        assert_eq!(load::<Config>(&path), Config::default());
+        assert!(read(Path::new("/dev/zero"), 10).is_err());
+        fs::write(dir.path().join("ten"), "0123456789").unwrap();
+        assert_eq!(read(&dir.path().join("ten"), 10).unwrap(), b"0123456789");
+        assert!(read(&dir.path().join("ten"), 9).is_err());
     }
 
     #[test]

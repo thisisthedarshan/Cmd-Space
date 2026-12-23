@@ -1,10 +1,9 @@
 //! Installed apps, from desktop entries.
 
-use crate::search::App;
+use crate::{config, icon, search::App};
 use std::{
     collections::{HashMap, HashSet},
-    env, fs,
-    io::{self, Read},
+    env, fs, io,
     os::unix::{
         fs::{MetadataExt, PermissionsExt},
         process::CommandExt,
@@ -16,8 +15,6 @@ use std::{
 
 /// Largest desktop entry or theme index read. Real ones are far smaller.
 const MAX_FILE: u64 = 1 << 20;
-/// Largest icon handed to the interface.
-const MAX_ICON: u64 = 4 << 20;
 /// Every result copies these on each key press.
 const MAX_CHARS: usize = 256;
 const MAX_KEYWORDS: usize = 32;
@@ -93,13 +90,7 @@ fn stamp_in(dirs: &[PathBuf]) -> Vec<Option<SystemTime>> {
 
 /// The text of a regular file no larger than `MAX_FILE`.
 fn read(path: &Path) -> Option<String> {
-    // Checked before opening: opening a pipe would wait forever.
-    if !fs::metadata(path).ok()?.is_file() {
-        return None;
-    }
-    let mut text = String::new();
-    fs::File::open(path).ok()?.take(MAX_FILE + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= MAX_FILE).then_some(text)
+    String::from_utf8(config::read(path, MAX_FILE).ok()?).ok()
 }
 
 type Group<'a> = HashMap<&'a str, &'a str>;
@@ -320,7 +311,7 @@ fn launch(program: &Path, path: &Path) -> io::Result<()> {
 /// A PNG or SVG of reasonable size.
 fn picture(path: &Path) -> bool {
     path.extension().is_some_and(|kind| kind == "png" || kind == "svg")
-        && fs::metadata(path).is_ok_and(|data| data.is_file() && data.len() <= MAX_ICON)
+        && fs::metadata(path).is_ok_and(|data| data.is_file() && data.len() <= icon::MAX_FILE)
 }
 
 /// True for a relative path that stays below where it starts.

@@ -3,6 +3,7 @@
 use crate::{
     accel,
     config::{self, Config, Theme as ThemeChoice, Usage},
+    icon::{self, Pixels},
     platform::{apps, autostart, channel, glass, hotkey, window, Glass},
     search::{self, Action, App, Hit},
     ui::{Row, SearchWindow, SettingsWindow, Theme, WelcomeWindow},
@@ -25,7 +26,7 @@ use std::{
 };
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
-    event::WindowEvent,
+    event::{MouseButton, WindowEvent},
 };
 
 const HELP: &str = "\
@@ -39,6 +40,10 @@ Cmd+Space: open apps and do math from the keyboard
 /// The search window's width in `ui/search.slint`.
 const PANEL_WIDTH: f32 = 640.0;
 const SOLID_RADIUS: f32 = 24.0;
+/// The size of an icon in `ui/search.slint`.
+const ICON_SIDE: f32 = 32.0;
+/// More than the search box takes, 256 characters.
+const MAX_PASTE: usize = 1024;
 const BUSY: &str = "Your last change is still being made. Please try again in a moment.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,8 +172,8 @@ impl Answers {
 }
 
 enum Task {
-    /// The window opened: look for new apps if any folder changed.
-    Refresh,
+    /// We were called: look for new apps if any folder changed, and draw icons this many pixels wide.
+    Refresh(u32),
     Query(u64, String),
     Opened(String),
 }
@@ -178,22 +183,25 @@ enum Task {
 struct Searcher {
     apps: Vec<App>,
     stamp: Vec<Option<SystemTime>>,
-    /// Icon files by icon name. Finding one can take several milliseconds.
-    icons: HashMap<String, Option<PathBuf>>,
+    /// Icons by name. Finding and drawing one can take several milliseconds.
+    icons: HashMap<String, Option<Pixels>>,
+    /// Width and height of an icon in pixels. Zero until the window is there to tell.
+    icon_side: u32,
     usage: Usage,
     usage_path: PathBuf,
 }
 
 impl Searcher {
     /// Handles tasks until the app ends. Only the newest waiting query is answered.
-    fn run(mut self, tasks: Receiver<Task>, answer: impl Fn(u64, Vec<Hit>, Vec<Option<PathBuf>>)) {
+    fn run(mut self, tasks: Receiver<Task>, answer: impl Fn(u64, Vec<Hit>, Vec<Option<Pixels>>)) {
         loop {
             let first = match tasks.try_recv() {
                 Ok(task) => task,
                 Err(TryRecvError::Disconnected) => return,
-                // Nothing to do: find one more icon, or sleep until there is.
+                // Nothing to do: draw one more icon, or sleep until there is.
                 Err(TryRecvError::Empty) => {
-                    let unknown = self.apps.iter().find(|app| !self.icons.contains_key(&app.icon));
+                    let missing = |app: &&App| self.icon_side > 0 && !self.icons.contains_key(&app.icon);
+                    let unknown = self.apps.iter().find(missing);
                     if let Some(name) = unknown.map(|app| app.icon.clone()) {
                         self.icon(&name);
                         continue;
@@ -205,7 +213,13 @@ impl Searcher {
             let mut query = None;
             for task in std::iter::once(first).chain(tasks.try_iter()) {
                 match task {
-                    Task::Refresh => self.refresh(),
+                    Task::Refresh(icon_side) => {
+                        if icon_side != self.icon_side {
+                            self.icon_side = icon_side;
+                            self.icons.clear();
+                        }
+                        self.refresh();
+                    }
                     Task::Query(id, text) => query = Some((id, text)),
                     Task::Opened(id) => self.opened(id),
                 }
@@ -222,9 +236,10 @@ impl Searcher {
         }
     }
 
-    fn icon(&mut self, name: &str) -> Option<PathBuf> {
+    fn icon(&mut self, name: &str) -> Option<Pixels> {
         if !self.icons.contains_key(name) {
-            self.icons.insert(name.to_owned(), apps::icon(name));
+            let pixels = apps::icon(name).and_then(|path| icon::load(&path, self.icon_side));
+            self.icons.insert(name.to_owned(), pixels);
         }
         self.icons[name].clone()
     }
@@ -361,15 +376,20 @@ fn panel_position(
     PhysicalPosition::new(screen.x + left.max(0.0) as i32, screen.y + (size.height / 4) as i32)
 }
 
-fn row(hit: &Hit, icon: Option<PathBuf>) -> Row {
-    let icon = icon.and_then(|path| Image::load_from_path(&path).ok());
+/// An app name as one plain line. Line breaks would draw over the next rows, and characters that are
+/// invisible or turn the text around could make one app look like another.
+fn plain(name: &str) -> String {
+    let hidden = |c| matches!(c, '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    name.replace(char::is_control, " ").replace(hidden, "")
+}
+
+fn row(hit: &Hit, icon: Option<Pixels>) -> Row {
     Row {
-        // App names may hold line breaks, which would draw over the next rows.
-        title: hit.title.replace(char::is_control, " ").into(),
+        title: plain(&hit.title).into(),
         label: hit.label.as_str().into(),
         unit: hit.unit.as_str().into(),
         has_icon: icon.is_some(),
-        icon: icon.unwrap_or_default(),
+        icon: icon.map(Image::from_rgba8_premultiplied).unwrap_or_default(),
         action_hint: if matches!(hit.action, Action::Copy(_)) { "Copy" } else { "Open" }.into(),
     }
 }
@@ -382,6 +402,8 @@ impl Ui {
         // Fails only when the app is ending.
         let _ = slint::spawn_local(async move {
             drop(ui.search.window().winit_window().await);
+            let icon_side = (ICON_SIDE * ui.search.window().scale_factor()).round() as u32;
+            let _ = ui.tasks.send(Task::Refresh(icon_side));
             if ui.welcome.borrow().is_some() || !config_path().exists() {
                 return ui.show_welcome();
             }
@@ -397,6 +419,10 @@ impl Ui {
     fn connect_search(self: &Rc<Self>) {
         let ui = Rc::downgrade(self);
         self.search.window().on_winit_window_event(move |_, event| {
+            if matches!(event, WindowEvent::MouseInput { button: MouseButton::Middle, .. }) {
+                // It pastes the selected text, and there is no way to check the length of that first.
+                return EventResult::PreventDefault;
+            }
             if let (WindowEvent::Focused(gained), Some(ui)) = (event, ui.upgrade()) {
                 if ui.showing.focus_changed(*gained) {
                     ui.hide();
@@ -415,6 +441,12 @@ impl Ui {
             if let Some(ui) = ui.upgrade() {
                 ui.activate(index as usize);
             }
+        });
+        let ui = Rc::downgrade(self);
+        self.search.on_refuses_paste(move || {
+            // Slint would lay out the whole text before we could cut it. 30 MB takes 13 seconds and 3 GB.
+            let text = ui.upgrade().and_then(|ui| ui.with_clipboard(|clipboard| clipboard.get_text()).ok());
+            text.is_none_or(|text| text.len() > MAX_PASTE)
         });
         let ui = Rc::downgrade(self);
         self.search.on_submitted(move |index| {
@@ -450,7 +482,6 @@ impl Ui {
                 eprintln!("cmdspace: could not show the window: {error}");
                 return self.showing.set(false);
             }
-            let _ = self.tasks.send(Task::Refresh);
             self.refresh_glass();
         }
         window.with_winit_window(|window| window.focus_window());
@@ -463,7 +494,7 @@ impl Ui {
         let _ = self.search.hide();
     }
 
-    fn show_hits(self: &Rc<Self>, query: u64, hits: Vec<Hit>, icons: Vec<Option<PathBuf>>) {
+    fn show_hits(self: &Rc<Self>, query: u64, hits: Vec<Hit>, icons: Vec<Option<Pixels>>) {
         if self.answers.accept(query) {
             self.show_rows(hits, icons);
             if self.answers.enter.take() {
@@ -472,7 +503,7 @@ impl Ui {
         }
     }
 
-    fn show_rows(&self, hits: Vec<Hit>, icons: Vec<Option<PathBuf>>) {
+    fn show_rows(&self, hits: Vec<Hit>, icons: Vec<Option<Pixels>>) {
         let rows: Vec<Row> = hits.iter().zip(icons).map(|(hit, icon)| row(hit, icon)).collect();
         self.search.set_rows(ModelRc::new(VecModel::from(rows)));
         self.search.set_selected(0);
@@ -485,7 +516,7 @@ impl Ui {
             Action::Open(app) => apps::open(&app).map_err(|error| error.to_string()).map(|()| {
                 let _ = self.tasks.send(Task::Opened(app.id));
             }),
-            Action::Copy(text) => self.copy(text),
+            Action::Copy(text) => self.with_clipboard(|clipboard| clipboard.set_text(text)),
             Action::Settings => {
                 self.hide();
                 return self.show_settings();
@@ -497,12 +528,15 @@ impl Ui {
         }
     }
 
-    fn copy(&self, text: String) -> Result<(), String> {
+    fn with_clipboard<T>(
+        &self,
+        job: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
+    ) -> Result<T, String> {
         let mut clipboard = self.clipboard.borrow_mut();
         if clipboard.is_none() {
             *clipboard = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
         }
-        clipboard.as_mut().unwrap().set_text(text).map_err(|error| {
+        job(clipboard.as_mut().unwrap()).map_err(|error| {
             // Connect again next time.
             *clipboard = None;
             error.to_string()
@@ -626,7 +660,9 @@ impl Ui {
             let result = match result {
                 Err(error) if config.hotkey == "<Super>space" => {
                     welcome.set_accel("<Control>space".into());
-                    Err(format!("{error}\n\nPress Done to use Ctrl+Space instead."))
+                    Err(format!(
+                        "Super+Space could not be set. Press Done to use Ctrl+Space instead.\n\n{error}"
+                    ))
                 }
                 other => other.and_then(|()| {
                     let autostart = config.autostart;
@@ -821,6 +857,17 @@ mod tests {
         showing.set(false);
         showing.set(true);
         assert!(!showing.focus_changed(false), "each showing starts afresh");
+    }
+
+    #[test]
+    fn app_names_show_what_they_hold() {
+        assert_eq!(plain("Files\nand\tmore"), "Files and more");
+        assert_eq!(plain("Evil\u{202e}xoferiF\u{200b}"), "EvilxoferiF");
+        assert_eq!(
+            plain("\u{6a9}\u{62a}\u{627}\u{628}\u{200c}\u{647}\u{627}"),
+            "\u{6a9}\u{62a}\u{627}\u{628}\u{200c}\u{647}\u{627}",
+            "Persian needs this one"
+        );
     }
 
     #[test]

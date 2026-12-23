@@ -17,7 +17,7 @@ package:
 	@. /etc/os-release; case " $$ID $${ID_LIKE:-} " in \
 	*" debian "*|*" ubuntu "*) \
 		command -v cargo-deb >/dev/null || { echo "cargo-deb is needed: cargo install cargo-deb"; exit 1; }; \
-		cargo deb ;; \
+		RUSTFLAGS="--remap-path-prefix=$(HOME)=/build" cargo deb ;; \
 	*" fedora "*|*" rhel "*|*" suse "*|*" opensuse "*) \
 		echo "$$ID uses .rpm packages, which are not available yet. Use 'make build' for now."; exit 1 ;; \
 	*) \

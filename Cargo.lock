@@ -719,6 +719,8 @@ dependencies = [
  "fend-core",
  "fontique",
  "i-slint-backend-testing",
+ "image",
+ "resvg",
  "serde",
  "serde_json",
  "slint",
