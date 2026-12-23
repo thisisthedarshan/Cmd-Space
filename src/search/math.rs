@@ -20,21 +20,29 @@ pub struct Answer {
 const DEADLINE: Duration = Duration::from_millis(100);
 /// fend's parser backtracks: its time grows about threefold per bracket level and it cannot be
 /// interrupted. With 256 characters, 4 levels finish in under 2 s (release), 5 take far longer.
-const MAX_NESTING: i32 = 4;
+/// shortcut: deeper brackets get no answer, raise it when fend's parser can be interrupted.
+const MAX_NESTING: u32 = 4;
 /// fend recurses once or more per character; 256 of them overflow an 8 MB stack in debug builds.
 const STACK: usize = 16 << 20;
 /// Longest value shown or copied.
 const MAX_VALUE: usize = 1000;
 
+/// Everything a query may contain besides ASCII letters and digits. An allow list, because fend
+/// has features that ignore the interrupt or abort the process: lambdas (`x:`, `=>`, `\`), dates
+/// (`@`), left shift (`<<`), and quoted strings, which would also hide brackets from our count.
+const SYMBOLS: &str = " +-*/^%!&|().,>×÷−°µπ√";
+/// The words that ask fend for a conversion.
+const CONVERT: [&str; 3] = ["to", "in", "as"];
 /// Label, the word fend converts to, and the prefix we add (fend leaves it off).
 const BASES: [(&str, &str, &str); 4] =
     [("Decimal", "decimal", ""), ("Hex", "hex", "0x"), ("Binary", "binary", "0b"), ("Octal", "octal", "0o")];
 
+thread_local! {
+    static STUCK: RefCell<Option<JoinHandle<()>>> = const { RefCell::new(None) };
+}
+
 /// Answers for a query. Empty unless it is a calculation, a conversion or a prefixed number.
 pub fn answers(query: &str) -> Vec<Answer> {
-    thread_local! {
-        static STUCK: RefCell<Option<JoinHandle<()>>> = const { RefCell::new(None) };
-    }
     let Some(query) = prepare(query) else {
         return Vec::new();
     };
@@ -60,37 +68,67 @@ pub fn answers(query: &str) -> Vec<Answer> {
 
 /// The query as fend should read it, or `None` if it must not be evaluated.
 fn prepare(query: &str) -> Option<String> {
-    // `<<` can abort the process on allocation; lambdas make the parser exponential.
-    if query.chars().count() > MAX_QUERY || query.contains("<<") || query.contains(['\\', 'λ']) {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c.is_whitespace() || SYMBOLS.contains(c);
+    if query.chars().count() > MAX_QUERY || !query.chars().all(allowed) {
         return None;
     }
-    let mut depth = 0;
+    let mut depth = 0u32;
     for c in query.chars() {
-        depth += match c {
-            '(' => 1,
-            ')' => -1,
-            _ => 0,
-        };
+        match c {
+            '(' => depth += 1,
+            // fend adds the missing `(` itself, so a stray `)` still nests.
+            ')' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
         if depth > MAX_NESTING {
             return None;
         }
     }
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|word| {
-            let lower = word.to_ascii_lowercase();
-            let keyword = matches!(lower.as_str(), "to" | "in" | "as" | "of")
-                || BASES.iter().any(|b| b.1 == lower)
-                || has_prefix(&lower);
-            if keyword {
-                lower
+    let mut words: Vec<String> = Vec::new();
+    for word in query.replace('−', "-").split_whitespace() {
+        let lower = word.to_ascii_lowercase();
+        let converting = words.last().is_some_and(|w| CONVERT.contains(&w.as_str()));
+        let base = match lower.as_str() {
+            "bin" => "binary",
+            "oct" => "octal",
+            "dec" => "decimal",
+            "hexadecimal" => "hex",
+            other => other,
+        };
+        words.push(if converting && BASES.iter().any(|b| b.1 == base) {
+            base.to_string()
+        } else if CONVERT.contains(&lower.as_str()) || lower == "of" {
+            lower
+        } else {
+            lower_prefixes(word)
+        });
+    }
+    let query = words.join(" ");
+    (!rolls_dice(&query) && is_calculation(&query)).then_some(query)
+}
+
+/// `0XFF` to `0xFF`: fend only reads lower-case prefixes.
+fn lower_prefixes(word: &str) -> String {
+    let mut before = [' ', ' '];
+    word.chars()
+        .map(|c| {
+            let prefix = before[1] == '0' && !before[0].is_ascii_alphanumeric();
+            before = [before[1], c];
+            if prefix && matches!(c, 'X' | 'B' | 'O') {
+                c.to_ascii_lowercase()
             } else {
-                word.to_string()
+                c
             }
         })
-        .collect();
-    let query = words.join(" ");
-    is_calculation(&query).then_some(query)
+        .collect()
+}
+
+/// Dice (`2d6`, `d6`) ignore the interrupt. In a hex number `d` is only a digit.
+fn rolls_dice(query: &str) -> bool {
+    query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.starts_with("0x"))
+        .any(|word| word.as_bytes().windows(2).any(|w| w[0] == b'd' && w[1].is_ascii_digit()))
 }
 
 fn has_prefix(number: &str) -> bool {
@@ -111,9 +149,14 @@ fn is_calculation(query: &str) -> bool {
         return has_prefix(query);
     }
     let unsigned = query.strip_prefix('-').unwrap_or(query);
-    let call = unsigned.as_bytes().windows(2).any(|w| w[0].is_ascii_alphabetic() && w[1] == b'(');
-    let word = unsigned.split(' ').any(|w| matches!(w, "to" | "in" | "as" | "of" | "mod" | "xor"));
-    call || word || unsigned.contains(['+', '-', '*', '/', '^', '%', '!', '&', '|', '×', '÷'])
+    // `sqrt(`, `log2(`: a name before the bracket.
+    let call = unsigned.match_indices('(').any(|(i, _)| {
+        unsigned[..i].bytes().rev().take_while(u8::is_ascii_alphanumeric).any(|b| b.is_ascii_alphabetic())
+    });
+    let word = unsigned.split(' ').any(|w| {
+        CONVERT.contains(&w) || matches!(w, "of" | "mod" | "xor" | "and" | "or" | "choose" | "permute")
+    });
+    call || word || unsigned.contains(['+', '-', '*', '/', '^', '%', '!', '&', '|', '>', '×', '÷'])
 }
 
 struct Deadline(Instant);
@@ -142,8 +185,36 @@ fn run(input: &str, prefix: &str, deadline: &Deadline) -> Option<(bool, String, 
     let prefix = if digits.starts_with(prefix) { "" } else { prefix };
     let value = format!("{sign}{prefix}{digits}");
     let number = value.starts_with(|c: char| c == '-' || c.is_ascii_digit());
-    (number && text.len() <= MAX_VALUE && !text.contains('\n'))
+    // `3 + 6i`, `3 1/2`, `5 feet 10 inches`: copying the value alone would copy a wrong number.
+    let partial =
+        unit.split(' ').any(|w| w.starts_with(|c: char| c == '+' || c == '-' || c.is_ascii_digit()));
+    (number && !partial && text.len() <= MAX_VALUE && !text.contains('\n'))
         .then(|| (approximate, value, unit.to_string()))
+}
+
+/// `200 - 15%` as a desktop calculator reads it: 15% of what comes before. fend would subtract
+/// 0.15. `None` unless the query ends in `+ N%` or `- N%` after a complete expression.
+fn percentage(query: &str, deadline: &Deadline) -> Option<String> {
+    let rest = query.strip_suffix('%')?.trim_end();
+    let head = rest.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',');
+    let number = &rest[head.len()..];
+    let head = head.trim_end();
+    let sign = head.chars().last().filter(|c| matches!(c, '+' | '-'))?;
+    let amount = &head[..head.len() - 1];
+    // `2e-5` is one number.
+    let exponent = amount.strip_suffix(['e', 'E']).is_some_and(|a| a.ends_with(|c: char| c.is_ascii_digit()));
+    let amount = amount.trim_end();
+    let open = amount.matches('(').count() != amount.matches(')').count();
+    if number.is_empty() || exponent || open {
+        return None;
+    }
+    // Complete on its own, and not itself a percentage.
+    let (_, value, unit) = run(amount, "", deadline)?;
+    if value.ends_with('%') || unit.contains('%') {
+        return None;
+    }
+    // A variable, not brackets: they would add a level of nesting.
+    Some(format!("amount = {amount}; amount {sign} amount * {number} / 100"))
 }
 
 fn evaluate(query: &str) -> Vec<Answer> {
@@ -158,7 +229,9 @@ fn evaluate(query: &str) -> Vec<Answer> {
         _ => None,
     };
     let prefix = target.map_or("", |b| b.2);
-    let Some((approximate, value, unit)) = run(query, prefix, &deadline) else {
+    let rewritten = percentage(query, &deadline);
+    let input = rewritten.as_deref().unwrap_or(query);
+    let Some((approximate, value, unit)) = run(input, prefix, &deadline) else {
         return Vec::new();
     };
     let label = match target {
@@ -168,7 +241,12 @@ fn evaluate(query: &str) -> Vec<Answer> {
     };
 
     // A sum or a number written with a base prefix is shown in the other bases too.
-    let converts = words.iter().any(|w| matches!(*w, "to" | "in" | "as"));
+    let converts = words.iter().any(|w| CONVERT.contains(w));
+    // `5 in 1` answers 5: nothing was converted.
+    let echo = words.len() == 3 && format!("{value} {unit}").trim_end() == words[0];
+    if converts && target.is_none() && echo {
+        return Vec::new();
+    }
     let prefixed = query.split(|c: char| !c.is_ascii_alphanumeric()).any(has_prefix);
     // Fractions stay as fend wrote them.
     if prefixed && !converts && !approximate && unit.is_empty() && !value.contains('.') {
@@ -257,13 +335,17 @@ mod tests {
 
     #[test]
     fn slow_input_stops() {
-        // The last three are exponential in fend's parser or never check for interrupts.
         let backtracking = format!("{}{}", "2(2+".repeat(4), "2+".repeat(120));
-        for q in ["9^9^9^9", "10^10^10", &backtracking, "1 << 10000000000", "1 << 1000000000000000"] {
+        for q in ["9^9^9^9", "10^10^10"] {
             let start = Instant::now();
-            check(q, &[]);
+            check_no_worker_left(q);
             assert!(start.elapsed() < Duration::from_millis(400), "{q}");
         }
+        // Allowed, and may outlive its deadline: only the caller's wait is bounded. Last, because
+        // the worker left behind holds back this thread's later queries.
+        let start = Instant::now();
+        check(&backtracking, &[]);
+        assert!(start.elapsed() < Duration::from_millis(400));
     }
 
     #[test]
@@ -286,6 +368,134 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// A worker that outlived its deadline is still burning a core, however fast `answers` returned.
+    fn check_no_worker_left(query: &str) {
+        check(query, &[]);
+        let running = STUCK.with_borrow(|t| t.as_ref().is_some_and(|t| !t.is_finished()));
+        assert!(!running, "worker still running: {query}");
+    }
+
+    #[test]
+    fn input_that_cannot_be_stopped_is_never_evaluated() {
+        for q in [
+            // Functions: fend also writes them `x: ...` and `x => ...`.
+            "(x: sqrt(x x))(x: sqrt(x x))+1",
+            "(x => sqrt(x x))(x => sqrt(x x))+1",
+            "f = (x: x x); f f + 1",
+            // Dice and dates ignore the interrupt.
+            "2d1000+1",
+            "2d9999+1",
+            "d9999+d9999",
+            "0o7d7777+1",
+            "0b1d1111111111+1",
+            "0xff+2d9999",
+            "1,000d9999+1",
+            "@2020-01-01 + 100000000000000 days",
+            // Extra `)` hide the depth, and fend adds the missing `(` itself.
+            "1))))))))))))+2(2+2(2+2(2+2(2+2(2+2(2+2(2+2(2+2(2+2(2+2(2+1",
+            // So do brackets inside strings.
+            "\"))))))))))))\"+2(2+2(2+2(2+2(2+2(2+2(2+2(2+2(2+2(2+2(2+1",
+            "(')' (')' (')' (')' (')' (')' 2(2+2(2+1",
+            "1 << 10000000000",
+        ] {
+            assert_eq!(prepare(q), None, "{q}");
+            check_no_worker_left(q);
+        }
+    }
+
+    #[test]
+    fn dice_look_alikes_stop() {
+        // Dates need the current time, which fend is never given.
+        check_no_worker_left("today + 100000000000000 days");
+        for q in ["2d(9999999) + 1", "d 9999999 + 1", "fib(99999999999)", "1 >> 99999999999"] {
+            answers(q);
+            let running = STUCK.with_borrow(|t| t.as_ref().is_some_and(|t| !t.is_finished()));
+            assert!(!running, "worker still running: {q}");
+        }
+    }
+
+    #[test]
+    fn digits_before_a_bracket_still_make_a_call() {
+        check("log2(8)", &[("≈", "3", "")]);
+        check("log10(1000)", &[("≈", "3", "")]);
+    }
+
+    #[test]
+    fn a_number_that_is_only_part_of_the_result_is_not_offered() {
+        for q in ["(1+2i)*3", "sqrt(-4)", "7/2 to mixed_fraction", "180 cm to feet and inches"] {
+            check(q, &[]);
+        }
+    }
+
+    #[test]
+    fn base_names_and_prefixes_in_any_case() {
+        for (word, label, value) in [
+            ("bin", "Binary", "0b11111111"),
+            ("OCT", "Octal", "0o377"),
+            ("Dec", "Decimal", "255"),
+            ("HexaDecimal", "Hex", "0xff"),
+        ] {
+            check(&format!("255 to {word}"), &[(label, value, "")]);
+        }
+        check("255 IN HEX", &[("Hex", "0xff", "")]);
+        for q in ["1+0XFF", "(0XFF)+1"] {
+            assert_eq!(got(q)[0], ("Decimal".into(), "256".into(), String::new()), "{q}");
+        }
+    }
+
+    #[test]
+    fn percentages_of_an_amount() {
+        check("100 + 10%", &[("", "110", "")]);
+        check("200 - 15%", &[("", "170", "")]);
+        check("2*50 + 10%", &[("", "110", "")]);
+        check("(20+30) - 10%", &[("", "45", "")]);
+        check("10% of 50 + 10%", &[("", "5.5", "")]);
+        check("100 km + 10%", &[("", "110", "km")]);
+        check("100+10 %", &[("", "110", "")]);
+        check("10% of 50", &[("", "5", "")]);
+        // As fend gives them.
+        for q in ["10%", "5% + 3%", "(100 + 10%", "2e-5%", "2 * -10%", "(100 + 10%)"] {
+            let deadline = Deadline(Instant::now() + Duration::from_secs(5));
+            let plain = run(q, "", &deadline).map(|r| (r.1, r.2));
+            let ours = got(q).into_iter().next().map(|r| (r.1, r.2));
+            assert_eq!(ours, plain, "{q}");
+        }
+    }
+
+    #[test]
+    fn calculation_words_and_the_unicode_minus() {
+        check("5 choose 2", &[("", "10", "")]);
+        check("5 permute 2", &[("", "20", "")]);
+        check("12 and 10", &[("", "8", "")]);
+        check("12 or 3", &[("", "15", "")]);
+        check("12−4", &[("", "8", "")]);
+        check("−255 to hex", &[("Hex", "-0xff", "")]);
+        check("1000 >> 2", &[("", "250", "")]);
+    }
+
+    #[test]
+    fn app_names_give_nothing() {
+        for q in [
+            "7-zip",
+            "mp3 to wav",
+            "0 A.D.",
+            "c++",
+            "g++-12",
+            "x-plane 12",
+            "notepad++",
+            "notepad++ 8",
+            "Half-Life 2",
+            "Half-Life 2: Episode 1",
+            "C-3PO",
+            "5 in 1",
+            "2 in 1",
+            "1 to 1",
+            "5'10\"",
+        ] {
+            check(q, &[]);
+        }
     }
 
     #[test]
