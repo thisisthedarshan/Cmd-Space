@@ -18,6 +18,9 @@ use std::{
 const MAX_FILE: u64 = 1 << 20;
 /// Largest icon handed to the interface.
 const MAX_ICON: u64 = 4 << 20;
+/// Every result copies these on each key press.
+const MAX_CHARS: usize = 256;
+const MAX_KEYWORDS: usize = 32;
 const MAX_DEPTH: usize = 8;
 /// Folder entries looked at per app folder, so a link to a huge tree cannot stall us.
 const MAX_ENTRIES: usize = 10_000;
@@ -169,6 +172,29 @@ fn runnable(program: &str) -> bool {
     }
 }
 
+/// The program an `Exec` line starts, or `None` if it is too unusual to tell.
+fn program(exec: &str) -> Option<String> {
+    let Some(quoted) = exec.strip_prefix('"') else {
+        let word = exec.split_whitespace().next().unwrap_or_default();
+        let plain = !word.contains(['"', '\'', '\\', '%']) && (word.starts_with('/') || !word.contains('/'));
+        return plain.then(|| word.to_owned());
+    };
+    let mut program = String::new();
+    let mut chars = quoted.chars();
+    loop {
+        match chars.next()? {
+            '"' => break,
+            '\\' => program.push(chars.next()?),
+            c => program.push(c),
+        }
+    }
+    chars.next().is_none_or(char::is_whitespace).then_some(program)
+}
+
+fn cut(text: String) -> String {
+    text.chars().take(MAX_CHARS).collect()
+}
+
 /// The app a desktop entry describes, unless it says not to show it here.
 fn app(entry: &Group, desktops: &[String], locales: &[String]) -> Option<App> {
     let raw = |key: &str| entry.get(key).copied();
@@ -200,11 +226,21 @@ fn app(entry: &Group, desktops: &[String], locales: &[String]) -> Option<App> {
     if !shown.unwrap_or(only.is_none()) || raw("TryExec").is_some_and(|program| !runnable(&text(program))) {
         return None;
     }
-    let name = text(localized("Name"));
+    // As GLib does: hide what could not start, since choosing it would do nothing visible.
+    let exec = text(raw("Exec").unwrap_or_default());
+    let starts = if exec.is_empty() {
+        raw("DBusActivatable") == Some("true")
+    } else {
+        program(&exec).is_none_or(|program| runnable(&program))
+    };
+    if !starts {
+        return None;
+    }
+    let name = cut(text(localized("Name")));
     (!name.is_empty()).then(|| App {
         name,
-        generic: text(localized("GenericName")),
-        keywords: list(localized("Keywords")),
+        generic: cut(text(localized("GenericName"))),
+        keywords: list(localized("Keywords")).into_iter().take(MAX_KEYWORDS).map(cut).collect(),
         icon: text(localized("Icon")),
         ..App::default()
     })
@@ -373,7 +409,7 @@ mod tests {
     }
 
     fn entry(extra: &str) -> String {
-        format!("[Desktop Entry]\nType=Application\nName=App\nExec=app\n{extra}\n")
+        format!("[Desktop Entry]\nType=Application\nName=App\nExec=sh\n{extra}\n")
     }
 
     fn names(dirs: &[&TempDir], desktops: &[&str], locale: &str) -> Vec<String> {
@@ -389,7 +425,7 @@ mod tests {
     #[test]
     fn first_folder_wins_for_same_id() {
         let first = tree(&[
-            ("a.desktop", "[Desktop Entry]\nType=Application\nName=Mine\nIcon=me\n"),
+            ("a.desktop", "[Desktop Entry]\nType=Application\nName=Mine\nExec=sh\nIcon=me\n"),
             ("b.desktop", "[Desktop Entry]\nHidden=true\n"),
             ("c.desktop", &entry("NoDisplay=true")),
         ]);
@@ -437,6 +473,59 @@ mod tests {
     }
 
     #[test]
+    fn long_values_are_cut() {
+        let long = "é".repeat(300);
+        let dir = tree(&[(
+            "a.desktop",
+            &entry(&format!("Name={long}\nGenericName={long}\nKeywords={}", format!("{long};").repeat(40))),
+        )]);
+        let app = apps(&[&dir], &[], "C").remove(0);
+        let cut = "é".repeat(256);
+        assert_eq!((&app.name, &app.generic), (&cut, &cut));
+        assert_eq!(app.keywords, vec![cut; 32]);
+    }
+
+    #[test]
+    fn entries_that_cannot_start_are_skipped() {
+        let bare = |extra: &str| format!("[Desktop Entry]\nType=Application\nName=App\n{extra}\n");
+        let dir = tree(&[
+            ("none.desktop", &bare("")),
+            ("empty.desktop", &bare("Exec=")),
+            ("dbus.desktop", &bare("DBusActivatable=true")),
+            ("gone.desktop", &entry("Exec=no-such-program-cmdspace %U")),
+            ("gone-path.desktop", &entry("Exec=/no/such/program --flag")),
+            ("gone-quoted.desktop", &entry("Exec=\"/no/such dir/program\" %f")),
+            ("gone-dbus.desktop", &entry("Exec=/no/such/program\nDBusActivatable=true")),
+            ("arguments.desktop", &entry("Exec=sh -c \"no-such-program\"")),
+            ("quoted.desktop", &entry("Exec=\"/bin/sh\" %f")),
+            // Too unusual to judge, so kept.
+            ("unsure-open.desktop", &entry("Exec=\"/no/such")),
+            ("unsure-joined.desktop", &entry("Exec=\"/no\"/such")),
+            ("unsure-single.desktop", &entry("Exec='/no/such'")),
+            ("unsure-relative.desktop", &entry("Exec=bin/no-such")),
+        ]);
+        let program = dir.path().join("my \"tools\"/run");
+        put(&program, b"");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // Quotes are escaped once for Exec, and that backslash once more for the file.
+        let exec = program.display().to_string().replace('"', r#"\\""#);
+        put(&dir.path().join("spaced.desktop"), entry(&format!("Exec=\"{exec}\"")).as_bytes());
+        assert_eq!(
+            names(&[&dir], &[], "C"),
+            [
+                "arguments.desktop",
+                "dbus.desktop",
+                "quoted.desktop",
+                "spaced.desktop",
+                "unsure-joined.desktop",
+                "unsure-open.desktop",
+                "unsure-relative.desktop",
+                "unsure-single.desktop",
+            ]
+        );
+    }
+
+    #[test]
     fn localized_name() {
         let dir = tree(&[(
             "a.desktop",
@@ -457,7 +546,7 @@ mod tests {
     fn escapes_are_decoded() {
         let dir = tree(&[(
             "a.desktop",
-            "# comment\n[Desktop Entry]\nType = Application\nName = a\\sb\\nc\\td\\re\\\\sf\nKeywords=x\\;y;z\\\\;w\n",
+            "# comment\n[Desktop Entry]\nType = Application\nExec=sh\nName = a\\sb\\nc\\td\\re\\\\sf\nKeywords=x\\;y;z\\\\;w\n",
         )]);
         let app = apps(&[&dir], &[], "C").remove(0);
         assert_eq!(app.name, "a b\nc\td\re\\sf");
