@@ -42,7 +42,7 @@ Add our apt repository once, and updates arrive with the rest of your system.
    sudo apt install cmdspace
    ```
 
-### Fedora and RHEL
+### Fedora
 
 ```bash
 sudo dnf copr enable thisisthedarshan/cmdspace
@@ -51,7 +51,9 @@ sudo dnf install cmdspace
 
 ### Other distributions
 
-Download the AppImage from the [releases](https://github.com/thisisthedarshan/Cmd-Space/releases), make it executable and open it. Keep it in one place, because the hotkey opens it from there.
+On RHEL and openSUSE, download the `.rpm` from the [releases](https://github.com/thisisthedarshan/Cmd-Space/releases) and install it with `sudo dnf install ./FILE` or `sudo zypper install ./FILE`.
+
+Anywhere else, download the AppImage from the [releases](https://github.com/thisisthedarshan/Cmd-Space/releases), make it executable and open it. Keep it in one place, because the hotkey opens it from there.
 
 ### First start
 

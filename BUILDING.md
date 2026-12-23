@@ -1,6 +1,6 @@
 # Building Cmd+Space
 
-You need [Rust](https://rustup.rs) and `make`. Then:
+You need [Rust](https://rustup.rs) 1.96 or newer and `make`. Then:
 
 ```bash
 make            # the program, for this computer
@@ -70,8 +70,8 @@ After changing dependencies, run `make licences` and commit `THIRD-PARTY-LICENCE
 
 **GitHub Pages:** in the repository's settings, open Pages, choose "Deploy from a branch", then `gh-pages` and `/ (root)`.
 
-**Copr**, for Fedora and RHEL. Copr builds and signs these packages itself:
+**Copr**, for Fedora. Copr builds and signs these packages itself:
 
-1. Sign in at [copr.fedorainfracloud.org](https://copr.fedorainfracloud.org) and make a project named `cmdspace`. Choose the Fedora versions you want, for `x86_64` and `aarch64`.
+1. Sign in at [copr.fedorainfracloud.org](https://copr.fedorainfracloud.org) and make a project named `cmdspace`. Choose the Fedora versions you want, for `x86_64` and `aarch64`. RHEL may have too old a Rust to build it there, so its users take the `.rpm` from the release.
 2. Add a package named `cmdspace` with the source type SCM. Set the clone URL to `https://github.com/thisisthedarshan/Cmd-Space.git` and the SRPM build method to `make srpm`.
 3. Start a build. To build each new tag by itself, turn on auto-rebuild, then add the webhook from the project's Integrations page to the GitHub repository, with `cmdspace/` at the end of its address and the event "Branch or tag creation".
