@@ -22,6 +22,11 @@ const SYSTEM: [&str; 5] = [
     CUSTOM[0],
 ];
 
+/// GNOME releases our shortcut about 50 ms after we change it. Giving it `Super+Space` back before that
+/// could leave the combination dead until it next loads its shortcuts.
+// shortcut: a fixed wait, watch for GNOME's release instead if a slow machine still loses the combination.
+const RELEASE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 500 });
+
 /// Whether we can set the hotkey here. Otherwise the user binds `cmdspace toggle` by hand.
 pub fn supported() -> bool {
     Shortcuts::real().supported(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
@@ -32,23 +37,15 @@ pub fn layouts() -> usize {
     Shortcuts::real().layouts().unwrap_or(1)
 }
 
-/// The name of whatever already uses this combination.
-/// GNOME's layout switch on `Super+Space` does not count: `set` takes that over.
-pub fn conflict(accel: &str) -> Option<String> {
-    Shortcuts::real().owner(accel).unwrap_or_else(|error| {
-        eprintln!("cmdspace: could not check for shortcut conflicts: {error}");
-        None
-    })
-}
-
-/// Makes this combination open Cmd+Space, or changes nothing if something else uses it.
-/// Can take half a second, see `give_back`.
+/// Makes this combination open Cmd+Space. Refuses one that something else uses, and names what.
+/// GNOME's layout switch on `Super+Space` does not count: we take that over.
+/// Can take half a second, see `RELEASE`.
 pub fn set(accel: &str) -> Result<(), String> {
     Shortcuts::real().set(accel)
 }
 
 /// Removes our shortcut and gives back any system shortcut we replaced.
-/// Can take half a second, see `give_back`.
+/// Can take half a second, see `RELEASE`.
 pub fn reset() -> Result<(), String> {
     Shortcuts::real().reset()
 }
@@ -118,8 +115,10 @@ impl Shortcuts {
                 }
             }
         }
-        for path in self.list(CUSTOM)?.iter().filter(|path| *path != OURS) {
-            let entry = format!("{}.custom-keybinding:{path}", CUSTOM[0]);
+        // `gsettings` cannot open a malformed path, so nothing can be bound there.
+        let usable = |path: &&String| path.starts_with('/') && path.ends_with('/') && !path.contains("//");
+        for path in self.list(CUSTOM)?.iter().filter(usable).filter(|path| *path != OURS) {
+            let entry = entry(path);
             if strings(&self.run(&["get", &entry, "binding"])?).iter().any(|used| same(used, accel)) {
                 let name = strings(&self.run(&["get", &entry, "name"])?).concat();
                 return Ok(Some(if name.is_empty() { "another custom shortcut".to_owned() } else { name }));
@@ -130,7 +129,8 @@ impl Shortcuts {
 
     fn set(&self, accel: &str) -> Result<(), String> {
         let (modifiers, key) = parts(accel);
-        if key.is_empty() || modifiers.iter().all(|modifier| *modifier == "Shift") {
+        let known = modifiers.iter().all(|modifier| ["Super", "Ctrl", "Alt", "Shift"].contains(modifier));
+        if key.is_empty() || !known || modifiers.iter().all(|modifier| *modifier == "Shift") {
             return Err(format!("\"{accel}\" is not a usable shortcut"));
         }
         // Every read comes before the first change, so a failed one changes nothing.
@@ -139,16 +139,24 @@ impl Shortcuts {
         }
         let layout = self.list(LAYOUT)?;
         let wanted = same(accel, SUPER_SPACE);
-        let taking = wanted && layout.iter().any(|used| same(used, SUPER_SPACE));
 
         // GNOME refuses a combination that is still in use, so free it before asking for it.
-        let taken = if taking { self.take(layout) } else { Ok(()) };
+        let taken = if wanted && has_super_space(&layout) { self.take(layout) } else { Ok(()) };
         let done = taken.and_then(|()| self.bind(accel));
-        // Either we moved off Super+Space, or we took it just now and could not use it.
-        if done.is_ok() && !wanted || done.is_err() && taking {
-            return done.and(self.give_back());
+        if wanted && done.is_ok() {
+            return done;
         }
-        done
+        match (done, self.give_back()) {
+            (Ok(()), Err(back)) => {
+                // The hotkey did change, and the record is kept, so the next change tries again.
+                eprintln!("cmdspace: could not give Super+Space back to GNOME yet: {back}");
+                Ok(())
+            }
+            (Err(error), Err(back)) => {
+                Err(format!("{error}. Super+Space could not be given back to GNOME yet either: {back}"))
+            }
+            (done, Ok(())) => done,
+        }
     }
 
     fn take(&self, layout: Vec<String>) -> Result<(), String> {
@@ -162,7 +170,7 @@ impl Shortcuts {
     fn bind(&self, accel: &str) -> Result<(), String> {
         let exe = env::current_exe().map_err(|error| error.to_string())?;
         let command = command(exe.to_str().ok_or("the program's path is not valid text")?);
-        let entry = format!("{}.custom-keybinding:{OURS}", CUSTOM[0]);
+        let entry = entry(OURS);
         for (key, value) in [("name", "Cmd+Space"), ("command", &command), ("binding", accel)] {
             self.write([&entry, key], &quote(value))?;
         }
@@ -174,29 +182,44 @@ impl Shortcuts {
         Ok(())
     }
 
-    /// Puts back what `take` removed and keeps any edits made since. Our shortcut must be off it by now.
+    /// Puts back what `take` removed and keeps any edits made since.
+    /// Leaves the record for a later try if our own or another shortcut is on Super+Space.
     fn give_back(&self) -> Result<(), String> {
-        if !self.record.exists() {
+        if !self.record.exists() || self.holding()? {
             return Ok(());
         }
-        // GNOME releases our shortcut about 50 ms after we change it. Restoring its own before that
-        // would leave the combination dead until the next login.
-        thread::sleep(Duration::from_millis(500));
-        let mut layout = self.list(LAYOUT)?;
-        if !layout.iter().any(|used| same(used, SUPER_SPACE)) {
+        let mut layout = Vec::new();
+        for wait in [Duration::ZERO, RELEASE] {
+            thread::sleep(wait);
+            layout = self.list(LAYOUT)?;
+            if has_super_space(&layout) {
+                return self.forget();
+            }
             if self.owner(SUPER_SPACE)?.is_some() {
-                return Ok(()); // Keep the record: it can still go back once that other shortcut is gone.
+                return Ok(());
             }
-            let mut taken: Vec<(usize, String)> = load(&self.record);
-            if taken.is_empty() {
-                // Damaged. The file existing at all means we took Super+Space.
-                taken.push((0, SUPER_SPACE.to_owned()));
-            }
-            for (place, used) in taken {
-                layout.insert(place.min(layout.len()), used);
-            }
-            self.write_list(LAYOUT, &layout)?;
         }
+        let mut taken: Vec<(usize, String)> = load(&self.record);
+        if taken.is_empty() {
+            // Damaged, and `load` moved it away. That it existed means we took Super+Space, so say so again
+            // in case the write below fails. If this fails too, giving back now is still the best chance.
+            taken.push((0, SUPER_SPACE.to_owned()));
+            let _ = save(&self.record, &taken);
+        }
+        for (place, used) in taken {
+            layout.insert(place.min(layout.len()), used);
+        }
+        self.write_list(LAYOUT, &layout)?;
+        self.forget()
+    }
+
+    /// Whether our own shortcut is on Super+Space now.
+    fn holding(&self) -> Result<bool, String> {
+        Ok(self.list(CUSTOM)?.iter().any(|path| path == OURS)
+            && has_super_space(&strings(&self.run(&["get", &entry(OURS), "binding"])?)))
+    }
+
+    fn forget(&self) -> Result<(), String> {
         match fs::remove_file(&self.record) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
             _ => Ok(()),
@@ -213,8 +236,17 @@ impl Shortcuts {
             self.write_list(CUSTOM, &custom)?;
         }
         self.give_back()?;
-        self.run(&["reset-recursively", &format!("{}.custom-keybinding:{OURS}", CUSTOM[0])]).map(drop)
+        self.run(&["reset-recursively", &entry(OURS)]).map(drop)
     }
+}
+
+/// The schema of one custom shortcut, as `gsettings` takes it.
+fn entry(path: &str) -> String {
+    format!("{}.custom-keybinding:{path}", CUSTOM[0])
+}
+
+fn has_super_space(used: &[String]) -> bool {
+    used.iter().any(|used| same(used, SUPER_SPACE))
 }
 
 /// What GNOME runs, quoted the way GLib splits a command line.
@@ -271,6 +303,16 @@ mod tests {
             desk
         }
 
+        /// We died after removing Super+Space, before our shortcut was added.
+        fn after_a_crash() -> Self {
+            let desk = Self::with_two_shortcuts();
+            let paths = desk.read(CUSTOM);
+            desk.shortcuts.set("<Super>space").unwrap();
+            desk.write(CUSTOM, &format!("[{}, {}]", quote(&paths[0]), quote(&paths[1])));
+            assert_eq!(desk.read(LAYOUT), ["XF86Keyboard"]);
+            desk
+        }
+
         fn write(&self, [schema, key]: [&str; 2], value: &str) {
             gsettings(&["set", schema, key, value], &self.shortcuts.env).unwrap();
         }
@@ -280,7 +322,7 @@ mod tests {
         }
 
         fn entry(id: &str) -> String {
-            format!("{}.custom-keybinding:{PATHS}/{id}/", CUSTOM[0])
+            entry(&format!("{PATHS}/{id}/"))
         }
 
         fn add(&self, id: &str, name: &str, binding: &str) {
@@ -310,29 +352,44 @@ mod tests {
             (settings.ok(), fs::read_to_string(&self.shortcuts.record).ok())
         }
 
-        /// Makes every `gsettings` call whose arguments contain `text` fail.
-        fn break_calls_with(&mut self, text: &str) {
-            self.skip_calls_with(text, 1);
+        /// Goes back to what `everything` gave.
+        fn restore(&self, (settings, record): &(Option<String>, Option<String>)) {
+            fs::write(self.dir.path().join("glib-2.0/settings/keyfile"), settings.as_ref().unwrap()).unwrap();
+            match record {
+                Some(record) => fs::write(&self.shortcuts.record, record).unwrap(),
+                None => drop(fs::remove_file(&self.shortcuts.record)),
+            }
         }
 
-        /// Makes every `gsettings` call whose arguments contain `text` do nothing and exit with `code`.
-        fn skip_calls_with(&mut self, text: &str, code: u8) {
+        /// Makes every `gsettings` call whose arguments contain `text` fail.
+        fn break_calls_with(&mut self, text: &str) {
+            self.intercept(&format!("case \"$*\" in *'{text}'*) echo broken >&2; exit 1;; esac"));
+        }
+
+        /// Makes only one `gsettings` call fail, counting from 1. `calls` tells how many were made.
+        fn break_call(&mut self, number: usize) {
+            let log = self.dir.path().join("calls");
+            let _ = fs::remove_file(&log);
+            let count = format!("echo >> '{0}'; [ $(wc -l < '{0}') = {number} ]", log.display());
+            self.intercept(&format!("{count} && {{ echo broken >&2; exit 1; }}"));
+        }
+
+        fn calls(&self) -> usize {
+            fs::read_to_string(self.dir.path().join("calls")).unwrap().lines().count()
+        }
+
+        /// Runs a bit of shell before every `gsettings` call.
+        fn intercept(&mut self, script: &str) {
             let bin = self.dir.path().join("bin");
             fs::create_dir_all(&bin).unwrap();
             let source = bin.join("source");
-            let real = "PATH=${PATH#*:} exec gsettings \"$@\"";
-            fs::write(
-                &source,
-                format!(
-                    "#!/bin/sh\ncase \"$*\" in *'{text}'*) echo broken >&2; exit {code};; esac\n{real}\n"
-                ),
-            )
-            .unwrap();
+            fs::write(&source, format!("#!/bin/sh\n{script}\nPATH=${{PATH#*:}} exec gsettings \"$@\"\n"))
+                .unwrap();
             // Copied by a child process: a file this process wrote may still be open in another test's child.
             let install =
                 |target: &Path| Command::new("install").arg("-m755").arg(&source).arg(target).status();
             assert!(install(&bin.join("gsettings")).unwrap().success());
-            self.shortcuts.env.retain(|(name, _)| name != "PATH");
+            self.mend();
             let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
             self.shortcuts.env.push(("PATH".into(), path));
         }
@@ -472,7 +529,7 @@ mod tests {
             desk.shortcuts.set("<Super><Shift>v").unwrap_err(),
             "Super+Shift+V is already used by Diodon"
         );
-        for accel in ["", "k", "<Shift>k", "<Super>", "<Super"] {
+        for accel in ["", "k", "<Shift>k", "<Super>", "<Super", "<Foo>k", "<Super><Foo>k"] {
             assert!(desk.shortcuts.set(accel).is_err(), "{accel}");
         }
         assert_eq!(desk.everything(), before);
@@ -553,7 +610,7 @@ mod tests {
     #[test]
     fn settings_that_do_not_stick_are_an_error() {
         let mut desk = Desk::new();
-        desk.skip_calls_with("set org.", 0);
+        desk.intercept("[ \"$1\" = set ] && exit 0");
         for accel in ["<Super>space", "<Control>space"] {
             assert!(desk.shortcuts.set(accel).unwrap_err().contains("did not keep"));
         }
@@ -572,17 +629,8 @@ mod tests {
 
     #[test]
     fn dying_halfway_can_be_undone() {
-        // Died after removing Super+Space, before our shortcut was added.
-        let died = || {
-            let desk = Desk::with_two_shortcuts();
-            desk.shortcuts.set("<Super>space").unwrap();
-            assert_eq!(desk.read(LAYOUT), ["XF86Keyboard"]);
-            let paths = desk.read(CUSTOM);
-            desk.write(CUSTOM, &format!("[{}, {}]", quote(&paths[0]), quote(&paths[1])));
-            desk
-        };
         for next in ["reset", "<Control>space", "<Super>space"] {
-            let desk = died();
+            let desk = Desk::after_a_crash();
             if next != "reset" {
                 desk.shortcuts.set(next).unwrap();
             }
@@ -590,6 +638,101 @@ mod tests {
             assert_eq!(desk.read(LAYOUT), ["<Super>space", "XF86Keyboard"], "{next}");
             assert_eq!(desk.listed(), ["custom0", "custom1"]);
         }
+    }
+
+    /// Fails each `gsettings` call in turn while going from one hotkey to the next, or to a reset.
+    fn one_failure_at_a_time(from: &str, to: &str) {
+        let mut desk = Desk::new();
+        desk.shortcuts.set(from).unwrap();
+        let start = desk.everything();
+        // The first 8 calls only read, see `a_failed_read_changes_nothing`.
+        for number in 9.. {
+            desk.restore(&start);
+            desk.break_call(number);
+            let done = if to == "reset" { desk.shortcuts.reset() } else { desk.shortcuts.set(to) };
+            let calls = desk.calls();
+            desk.mend();
+
+            let at = format!("{from} to {to}, call {number}: {done:?}");
+            let gnome_has_it = desk.read(LAYOUT).contains(&SUPER_SPACE.to_owned());
+            let we_have_it = !desk.listed().is_empty() && desk.binding("cmdspace") == SUPER_SPACE;
+            assert!(!(gnome_has_it && we_have_it), "both have Super+Space after {at}");
+            assert!(gnome_has_it || desk.shortcuts.record.exists(), "Super+Space is lost after {at}");
+            desk.shortcuts.reset().unwrap();
+            assert_eq!(desk.read(LAYOUT), ["<Super>space", "XF86Keyboard"], "after {at}");
+            assert_eq!(desk.listed(), [""; 0]);
+            if calls < number {
+                return done.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn no_single_failure_while_taking_super_space_loses_or_doubles_it() {
+        one_failure_at_a_time("<Control>space", "<Super>space");
+    }
+
+    #[test]
+    fn no_single_failure_while_leaving_super_space_loses_or_doubles_it() {
+        one_failure_at_a_time("<Super>space", "<Control>space");
+    }
+
+    #[test]
+    fn no_single_failure_while_resetting_loses_or_doubles_super_space() {
+        one_failure_at_a_time("<Super>space", "reset");
+    }
+
+    #[test]
+    fn malformed_entries_of_the_user_are_ignored_and_kept() {
+        let desk = Desk::with_two_shortcuts();
+        let mut paths = desk.read(CUSTOM);
+        paths.extend(["/no/slash", "/two//slashes/", "", "relative/"].map(String::from));
+        desk.shortcuts.write_list(CUSTOM, &paths).unwrap();
+        assert_eq!(desk.shortcuts.owner("<Super><Shift>v").unwrap().as_deref(), Some("Diodon"));
+        desk.shortcuts.set("<Super>space").unwrap();
+        desk.shortcuts.set("<Control>space").unwrap();
+        assert_eq!(desk.read(CUSTOM), [&paths[..], &[OURS.to_owned()]].concat());
+        desk.shortcuts.reset().unwrap();
+        assert_eq!(desk.read(CUSTOM), paths);
+        assert_eq!(desk.read(LAYOUT), ["<Super>space", "XF86Keyboard"]);
+    }
+
+    #[test]
+    fn a_failed_set_after_a_crash_gives_super_space_back() {
+        let mut desk = Desk::after_a_crash();
+        desk.break_calls_with("cmdspace/ binding");
+        assert!(desk.shortcuts.set("<Super>space").is_err());
+        assert_eq!(desk.read(LAYOUT), ["<Super>space", "XF86Keyboard"]);
+    }
+
+    #[test]
+    fn set_tells_a_changed_hotkey_from_a_failed_one() {
+        let mut desk = Desk::after_a_crash();
+        desk.break_calls_with("set org.");
+        let error = desk.shortcuts.set("<Super>space").unwrap_err();
+        assert_eq!(error.matches("broken").count(), 2, "{error}");
+
+        desk.mend();
+        desk.shortcuts.set("<Super>space").unwrap();
+        desk.break_calls_with("set org.gnome.desktop.wm.keybindings");
+        desk.shortcuts.set("<Control>space").unwrap();
+        assert_eq!(desk.binding("cmdspace"), "<Control>space");
+        assert_eq!(desk.read(LAYOUT), ["XF86Keyboard"]);
+        desk.mend();
+        desk.shortcuts.set("<Control><Alt>k").unwrap();
+        assert_eq!(desk.read(LAYOUT), ["<Super>space", "XF86Keyboard"]);
+    }
+
+    #[test]
+    fn a_damaged_record_survives_a_failed_reset() {
+        let mut desk = Desk::new();
+        desk.shortcuts.set("<Super>space").unwrap();
+        fs::write(&desk.shortcuts.record, "{ not json").unwrap();
+        desk.break_calls_with("set org.gnome.desktop.wm.keybindings");
+        assert!(desk.shortcuts.reset().is_err());
+        desk.mend();
+        desk.shortcuts.reset().unwrap();
+        assert_eq!(desk.read(LAYOUT), ["<Super>space", "XF86Keyboard"]);
     }
 
     #[test]
