@@ -726,6 +726,7 @@ dependencies = [
  "strsim",
  "tempfile",
  "unicode-normalization",
+ "x11rb",
  "zbus",
 ]
 

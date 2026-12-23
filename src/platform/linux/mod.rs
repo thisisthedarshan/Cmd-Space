@@ -3,12 +3,12 @@ pub mod autostart;
 pub mod channel;
 pub mod glass;
 pub mod hotkey;
+pub mod window;
 
 use std::{ffi::OsStr, process::Command};
 
 /// Runs the `gsettings` program and returns what it printed, or its error message.
 /// `env` lets tests point it at throwaway settings.
-#[allow(dead_code)] // until the modules that need it are written
 fn gsettings<S: AsRef<OsStr>>(args: &[S], env: &[(String, String)]) -> Result<String, String> {
     let output = Command::new("gsettings")
         .args(args)
@@ -23,7 +23,6 @@ fn gsettings<S: AsRef<OsStr>>(args: &[S], env: &[(String, String)]) -> Result<St
 }
 
 /// Every quoted string in a value printed by `gsettings`: `['a', "b'c"]` gives `a` and `b'c`.
-#[allow(dead_code)] // until the modules that need it are written
 fn strings(value: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut chars = value.chars();
@@ -60,7 +59,6 @@ fn strings(value: &str) -> Vec<String> {
 }
 
 /// Writes a string the way `gsettings set` reads it.
-#[allow(dead_code)] // until the modules that need it are written
 fn quote(text: &str) -> String {
     let escaped = text.replace('\\', r"\\").replace('\'', r"\'").replace('\n', r"\n");
     format!("'{escaped}'")

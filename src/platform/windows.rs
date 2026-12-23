@@ -51,13 +51,22 @@ pub mod hotkey {
     pub fn layouts() -> usize {
         1
     }
-    pub fn conflict(_accel: &str) -> Option<String> {
-        None
-    }
     pub fn set(_accel: &str) -> Result<(), String> {
         Err("Not available on Windows yet".into())
     }
     pub fn reset() -> Result<(), String> {
         Ok(())
     }
+}
+
+pub mod window {
+    use slint::winit_030::{
+        winit::{event_loop::EventLoop, window::Window},
+        EventLoopBuilder,
+    };
+
+    pub fn event_loop() -> EventLoopBuilder {
+        EventLoop::with_user_event()
+    }
+    pub fn before_show(_window: &Window) {}
 }

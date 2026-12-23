@@ -404,6 +404,29 @@ fn recorder_sends_only_whole_combinations() {
 }
 
 #[test]
+fn one_click_starts_recording_and_a_new_shortcut_ends_it() {
+    init_no_event_loop();
+    let ui = SettingsWindow::new().unwrap();
+    ui.set_hotkey_supported(true);
+    ui.show().unwrap();
+    let (calls, record) = log();
+    ui.on_key_pressed(move |text, _, _, _, _| record(text.to_string()));
+    let hold_control = |text: &str| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+        press(&ui, text);
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    };
+    click(&ui, 280., 89.);
+    hold_control("k");
+    assert_eq!(*calls.borrow(), ["k"]);
+    click(&ui, 280., 89.);
+    ui.set_hotkey_label("Super+Space".into());
+    slint::platform::update_timers_and_animations();
+    hold_control("l");
+    assert_eq!(*calls.borrow(), ["k"], "set by one of the buttons meanwhile");
+}
+
+#[test]
 fn welcome_preselects_by_layout_count() {
     init_no_event_loop();
     for (layouts, accel) in [(1, "<Super>space"), (2, "<Control>space")] {

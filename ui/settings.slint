@@ -212,12 +212,15 @@ component Recorder inherits Rectangle {
         keys.focus();
         recording = true;
     }
+    changed label => { root.recording = false; }
 
     TouchArea {
         clicked => { root.start(); }
     }
 
     keys := FocusScope {
+        // It lies over the TouchArea and would swallow the first click.
+        focus-on-click: false;
         focus-lost => { root.recording = false; }
         key-pressed(event) => {
             if !root.recording {
