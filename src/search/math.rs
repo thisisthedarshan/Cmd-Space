@@ -108,18 +108,23 @@ fn prepare(query: &str) -> Option<String> {
         });
     }
     everyday_units(&mut words);
-    let query = plain_factors(&times(&words.join(" ")));
+    let query = times(&words.join(" "));
+    // Nobody agrees on what a power of a percentage is.
+    if query.split('%').skip(1).any(|after| after.trim_start().starts_with(['^', '²', '³', '!'])) {
+        return None;
+    }
+    let query = plain_factors(&query);
     // Anywhere else, fend converts part of the sum and we would copy digits without a prefix.
     let last = usize::from(target(&query).is_some());
     (base_words(&query) == last && !rolls_dice(&query) && is_calculation(&query)).then_some(query)
 }
 
-/// `1,5`: fend drops every comma, and would read 15. `1,000` and `1,00,000` are fine.
+/// `1,5` or `0,125`: fend drops every comma, and would read 15. `1,000` and `1,00,000` are fine.
 fn has_decimal_comma(query: &str) -> bool {
     query
         .split(|c: char| !c.is_ascii_digit() && c != ',')
         .filter_map(|number| number.rsplit_once(','))
-        .any(|(_, end)| end.len() != 3)
+        .any(|(start, end)| end.len() != 3 || start.starts_with('0'))
 }
 
 /// Units as people write them. fend reads `mb` as millibits, `f` as farads, and `in` only as a conversion.
@@ -142,30 +147,44 @@ fn everyday_units(words: &mut Vec<String>) {
         words.retain(|word| !matches!(word.to_ascii_lowercase().as_str(), "degree" | "degrees"));
     }
     for word in words {
-        let start =
-            word.len() - word.bytes().rev().take_while(|b| b.is_ascii_alphabetic() || *b == b'/').count();
-        let (number, unit) = word.split_at(start);
-        if number.starts_with("0x") {
-            continue;
-        }
-        let unit = match unit {
+        *word = word_units(word, temperatures);
+    }
+}
+
+fn word_units(word: &str, temperatures: bool) -> String {
+    let mut text = String::new();
+    let mut rest = word;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_alphabetic()) {
+        let (before, letters) = rest.split_at(start);
+        text += before;
+        let end = letters.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(letters.len());
+        let (unit, after) = letters.split_at(end);
+        rest = after;
+        // `0xb`, `0b1` and `log2` are no units.
+        let hex =
+            text.rsplit(|c: char| !c.is_ascii_alphanumeric()).next().is_some_and(|w| w.starts_with("0x"));
+        text += match unit {
+            _ if hex || after.starts_with(|c: char| c.is_ascii_digit()) => unit,
+            "b" => "B",
             "kb" => "kB",
             "mb" => "MB",
             "gb" => "GB",
             "tb" => "TB",
-            "kb/s" => "kB/s",
-            "mb/s" => "MB/s",
-            "gb/s" => "GB/s",
+            "pb" => "PB",
+            "kib" => "KiB",
+            "mib" => "MiB",
+            "gib" => "GiB",
+            "tib" => "TiB",
             "mbps" => "Mbps",
             "gbps" => "Gbps",
-            "in" if !number.is_empty() => "inch",
+            "in" if !before.is_empty() => "inch",
             "c" if temperatures => "C",
             "f" if temperatures => "F",
             "k" if temperatures => "K",
-            _ => continue,
+            _ => unit,
         };
-        *word = format!("{number}{unit}");
     }
+    text + rest
 }
 
 /// `12x3` and `3 x 4` to `12*3` and `3 * 4`. `0x3` is a hex number.
@@ -530,9 +549,19 @@ mod tests {
             ("100 + 18% of 200", "136", ""),
             ("5% + 3%", "8%", ""),
             ("7 % 3", "1", ""),
+            ("1 gib to mb", "1073.741824", "MB"),
+            ("1 gib to mib", "1024", "MiB"),
+            ("1 kb to b", "1000", "B"),
+            ("1000 b to kb", "1", "kB"),
+            ("2gb+500mb", "2.5", "GB"),
+            ("1tb-200gb", "0.8", "TB"),
+            ("500 mb*3 to gb", "1.5", "GB"),
+            ("(500 mb + 200 mb) to gb", "0.7", "GB"),
         ] {
             check(query, &[("", value, unit)]);
         }
+        check("1 gb to gib", &[("", "0.931322574615478515625", "GiB")]);
+        check("0xb + 0b1 to decimal", &[("Decimal", "12", "")]);
         check("72f to c", &[("≈", "22.2222222222", "°C")]);
         check("70 degrees fahrenheit to celsius", &[("≈", "21.1111111111", "celsius")]);
         check("10 cm to in", &[("≈", "3.937007874", "inches")]);
@@ -543,6 +572,9 @@ mod tests {
             "2 * -10%",
             "(100 + 10%)",
             "1,5*2",
+            "0,125*8",
+            "1000 * 110%^3",
+            "100 * 10%²",
             "12,5 / 2",
             "1.234,56+1",
             "(100 + 10%) * 2",

@@ -15,11 +15,12 @@ pub fn this_program() -> PathBuf {
 
 /// Lets the system end this process when it takes too much memory or processor time.
 pub fn limit_this_process() -> io::Result<()> {
-    // The largest icon we accept needs about 50 MB. With 1, unlike 0, no crash report is written.
-    for (what, limit) in [(Resource::As, 256 << 20), (Resource::Cpu, 1), (Resource::Core, 1)] {
-        setrlimit(what, Rlimit { current: Some(limit), maximum: Some(limit) })?;
-    }
-    Ok(())
+    let limit = |what, most| setrlimit(what, Rlimit { current: Some(most), maximum: Some(most) });
+    // With 1, unlike 0, no crash report is written. Refused where the limit is 0 already, which is fine.
+    let _ = limit(Resource::Core, 1);
+    // The largest icon we accept needs about 56 MB.
+    limit(Resource::As, 256 << 20)?;
+    Ok(limit(Resource::Cpu, 1)?)
 }
 
 /// Runs the `gsettings` program and returns what it printed, or its error message.

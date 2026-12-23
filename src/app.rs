@@ -464,7 +464,8 @@ impl Ui {
         self.search.on_refuses_paste(|| {
             // Slint would lay out the whole text before we could cut it. 30 MB takes 13 seconds and 3 GB.
             // On a thread, because a program that hangs would keep us waiting for its text.
-            // shortcut: Slint then reads it again, so a hostile program can still give another text. It could
+            // shortcut: Slint then reads it again, so a hostile program can still give another text, or one
+            // without end that fills the memory. It could
             // press keys here anyway. Insert the text we read if that ever changes.
             let (send, text) = channel();
             thread::spawn(move || {
