@@ -95,13 +95,7 @@ fn prepare(query: &str) -> Option<String> {
     for word in text.replace('−', "-").split_whitespace() {
         let lower = word.to_ascii_lowercase();
         let converting = words.last().is_some_and(|w| CONVERT.contains(&w.as_str()));
-        let base = match lower.as_str() {
-            "bin" => "binary",
-            "oct" => "octal",
-            "dec" => "decimal",
-            "hexadecimal" => "hex",
-            other => other,
-        };
+        let base = full_name(&lower);
         words.push(if converting && BASES.iter().any(|b| b.1 == base) {
             base.to_string()
         } else if CONVERT.contains(&lower.as_str()) || lower == "of" {
@@ -116,14 +110,24 @@ fn prepare(query: &str) -> Option<String> {
     (base_words(&query) == last && !rolls_dice(&query) && is_calculation(&query)).then_some(query)
 }
 
+/// The other ways to write a base, as fend's name for it.
+fn full_name(word: &str) -> &str {
+    match word {
+        "bin" => "binary",
+        "oct" => "octal",
+        "dec" => "decimal",
+        "hexadecimal" => "hex",
+        other => other,
+    }
+}
+
 /// How often a base is named.
 fn base_words(query: &str) -> usize {
     query
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| {
             let word = word.to_ascii_lowercase();
-            matches!(word.as_str(), "bin" | "oct" | "dec" | "hexadecimal")
-                || BASES.iter().any(|b| b.1 == word)
+            BASES.iter().any(|b| b.1 == full_name(&word))
         })
         .count()
 }
@@ -288,7 +292,9 @@ fn evaluate(query: &str) -> Vec<Answer> {
     let converts = words.iter().any(|w| CONVERT.contains(w));
     // `5 in 1` answers 5: nothing was converted.
     let number = |text: &str| text.replace(',', "").parse::<f64>().ok();
-    let echo = words.len() == 3 && unit.is_empty() && number(words[0]) == number(&value);
+    let echo = words.len() == 3
+        && unit.is_empty()
+        && (words[0] == value || number(words[0]).is_some_and(|n| number(&value) == Some(n)));
     if converts && target.is_none() && echo {
         return Vec::new();
     }
@@ -590,6 +596,14 @@ mod tests {
     fn superscripts() {
         check("2² + 1", &[("", "5", "")]);
         check("2³ + 1", &[("", "9", "")]);
+    }
+
+    #[test]
+    fn a_conversion_of_a_sum_is_not_an_echo() {
+        check("1/4 to %", &[("", "25%", "")]);
+        check("1/4 in %", &[("", "25%", "")]);
+        check("6/4 as fraction", &[("", "3/2", "")]);
+        check("0xff+1 to fraction", &[("", "0x100", "")]);
     }
 
     #[test]
