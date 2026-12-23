@@ -1,4 +1,6 @@
 //! Icons drawn the way the app does it, by a second copy of the program.
+// The Windows part that limits that copy is not written yet, and without it nothing is drawn.
+#![cfg(not(windows))]
 
 use cmdspace::icon;
 use image::{ImageFormat, RgbaImage};
