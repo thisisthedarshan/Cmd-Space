@@ -103,12 +103,15 @@ component Beside inherits VerticalLayout {
     in property <length> size;
     in property <string> text;
     in property <color> color;
+    // Slint takes missing room from stretching items first, so this is cut before the value.
+    horizontal-stretch: 1;
     padding-top: max(0px, value-size - size) * 0.78;
     Text {
         text: root.text;
         color: root.color;
         font-size: size;
         vertical-alignment: center;
+        overflow: elide;
         accessible-role: none;
     }
 }
@@ -144,7 +147,10 @@ component Result inherits Rectangle {
         }
 
         HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
             spacing: 8px;
+            padding-right: 8px;
             title := Text {
                 text: hit.title;
                 color: Theme.text;
@@ -166,9 +172,6 @@ component Result inherits Rectangle {
                 color: dim;
                 size: 13px;
             }
-            Rectangle {
-                horizontal-stretch: 1;
-            }
         }
 
         if selected: Text {
@@ -186,6 +189,8 @@ export component SearchWindow inherits Window {
     in-out property <int> selected;
     out property <string> query <=> input.text;
     property <string> last-query;
+    // The highlighted row: `selected` can point past the end after `rows` shrinks.
+    property <int> current: max(0, min(root.selected, root.rows.length - 1));
     callback query-changed(string);
     callback activated(int);
     callback dismissed();
@@ -271,15 +276,15 @@ export component SearchWindow inherits Window {
                         root.query-changed(self.text);
                     }
                     accepted => {
-                        if root.selected < root.rows.length {
-                            root.activated(root.selected);
+                        if root.rows.length > 0 {
+                            root.activated(root.current);
                         }
                     }
                     key-pressed(event) => {
                         if event.text == Key.DownArrow {
-                            root.selected = max(0, min(root.selected + 1, root.rows.length - 1));
+                            root.selected = max(0, min(root.current + 1, root.rows.length - 1));
                         } else if event.text == Key.UpArrow {
-                            root.selected = max(0, root.selected - 1);
+                            root.selected = max(0, root.current - 1);
                         } else if event.text == Key.Escape {
                             root.dismissed();
                         } else if event.text != Key.Tab && event.text != Key.Backtab {
@@ -304,13 +309,13 @@ export component SearchWindow inherits Window {
                 padding: 8px;
                 accessible-role: list;
                 // Reads out the selected result as it changes, because the focus stays in the search box.
-                accessible-label: spoken(root.rows[root.selected]);
+                accessible-label: spoken(root.rows[root.current]);
                 accessible-live-region: polite;
                 accessible-item-count: root.rows.length;
 
                 for row[i] in root.rows: Result {
                     hit: row;
-                    selected: i == root.selected;
+                    selected: i == root.current;
                     clicked => { root.activated(i); }
                     accessible-role: list-item;
                     accessible-label: spoken(row);

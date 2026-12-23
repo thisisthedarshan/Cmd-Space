@@ -6,7 +6,8 @@ use i_slint_backend_testing::init_no_event_loop;
 use slint::{
     platform::{Key, WindowEvent},
     private_unstable_api::re_exports::{
-        AccessibilityAction, AccessibleRole, AccessibleStringProperty, ItemRc, WindowInner,
+        AccessibilityAction, AccessibleRole, AccessibleStringProperty, ComplexText, ItemRc, SimpleText,
+        WindowInner,
     },
     Color, ComponentHandle, LogicalPosition, ModelRc, SharedString, VecModel,
 };
@@ -166,6 +167,68 @@ fn enter_activates_selected() {
 }
 
 #[test]
+fn one_row_stays_selected_when_rows_shrink() {
+    init_no_event_loop();
+    let ui = search_window(8);
+    let (calls, record) = log();
+    ui.on_activated(record);
+    let highlighted = || {
+        let mut rows = Vec::new();
+        visit(&ui, |item| {
+            if item.accessible_role() == AccessibleRole::ListItem {
+                let selected = item.accessible_string_property(AccessibleStringProperty::ItemSelected);
+                rows.push(selected.unwrap() == "true");
+            }
+        });
+        rows
+    };
+    ui.set_selected(6);
+    ui.set_rows(app_rows(3));
+    assert_eq!(highlighted(), [false, false, true]);
+    press(&ui, Key::Return);
+    assert_eq!(*calls.borrow(), [2]);
+    press(&ui, Key::UpArrow);
+    assert_eq!(highlighted(), [false, true, false]);
+    ui.set_selected(6);
+    press(&ui, Key::DownArrow);
+    assert_eq!(highlighted(), [false, false, true]);
+}
+
+#[test]
+fn long_units_and_labels_are_cut_before_the_answer() {
+    init_no_event_loop();
+    let ui = search_window(0);
+    // Left and right edges of the title, unit, label and hint, for those that are there.
+    let edges = |unit: &str, label: &str| {
+        let texts = ["1234.5678", unit, label, "Copy"].map(SharedString::from);
+        let [title, unit, label, action_hint] = texts.clone();
+        let row = Row { title, unit, label, action_hint, ..Default::default() };
+        ui.set_rows(ModelRc::new(VecModel::from_iter([row])));
+        let mut found = Vec::new();
+        visit(&ui, |item| {
+            let text = (item.downcast::<ComplexText>().map(|text| text.as_pin_ref().text()))
+                .or_else(|| item.downcast::<SimpleText>().map(|text| text.as_pin_ref().text()));
+            if text.is_some_and(|text| !text.is_empty() && texts.contains(&text)) {
+                let area = item.geometry();
+                let left = item.map_to_window(area.origin).x;
+                found.push((left, left + area.width()));
+            }
+        });
+        found
+    };
+    let short = edges("m", "");
+    assert_eq!(short.len(), 3);
+    let long = "wide ".repeat(40);
+    for (unit, label) in [(&*long, ""), ("", &*long), (&*long, "Hex"), (&*long, &*long.replace('w', "s"))] {
+        let found = edges(unit, label);
+        assert_eq!(found.len(), 2 + [unit, label].iter().filter(|text| !text.is_empty()).count());
+        assert_eq!(found[0], short[0], "the answer is whole: {found:?}");
+        assert_eq!(found.last(), short.last(), "the hint stays in place: {found:?}");
+        assert!(found.is_sorted_by(|a, b| a.0 < a.1 && a.1 < b.0), "side by side: {found:?}");
+    }
+}
+
+#[test]
 fn click_activates_the_row_under_it() {
     init_no_event_loop();
     let ui = search_window(3);
@@ -227,18 +290,25 @@ fn reset_clears_text_and_selection() {
     assert_eq!(ui.get_query(), "g", "the box still has the focus");
 }
 
-/// Every control's role and name. Goes through Slint's private item tree,
+/// Every item in the window. Goes through Slint's private item tree,
 /// because the testing crate's own search needs debug info from the build script.
-fn controls(ui: &impl ComponentHandle) -> Vec<(AccessibleRole, String)> {
-    let mut found = Vec::new();
+fn visit(ui: &impl ComponentHandle, mut see: impl FnMut(&ItemRc)) {
     let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
     root.visit_descendants(|item| {
+        see(item);
+        ControlFlow::<()>::Continue(())
+    });
+}
+
+/// Every control's role and name.
+fn controls(ui: &impl ComponentHandle) -> Vec<(AccessibleRole, String)> {
+    let mut found = Vec::new();
+    visit(ui, |item| {
         let role = item.accessible_role();
         if item.is_visible() && !matches!(role, AccessibleRole::None | AccessibleRole::Text) {
             let name = item.accessible_string_property(AccessibleStringProperty::Label);
             found.push((role, name.unwrap_or_default().to_string()));
         }
-        ControlFlow::<()>::Continue(())
     });
     found
 }
