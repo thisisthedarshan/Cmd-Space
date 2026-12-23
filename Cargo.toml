@@ -35,3 +35,16 @@ strip = true
 
 [profile.dev]
 debug = "line-tables-only"
+
+[package.metadata.deb]
+maintainer = "Darshan <thisisthedarshan@users.noreply.github.com>"
+section = "utils"
+# The program loads the X11 and font libraries at runtime, so they cannot be detected.
+depends = "$auto, libglib2.0-bin, libfontconfig1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
+recommends = "xwayland"
+extended-description = "Press a hotkey, type a few letters, and open an app, do a sum or convert between decimal, hex, binary and octal."
+assets = [
+    ["target/release/cmdspace", "usr/bin/", "755"],
+    ["assets/cmdspace.desktop", "usr/share/applications/", "644"],
+    ["assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/cmdspace.svg", "644"],
+]

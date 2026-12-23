@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="100%" height="100%">
+  <defs>
+    <!-- Background Gradient -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1E2E"/>
+      <stop offset="100%" stop-color="#11111B"/>
+    </linearGradient>
+    
+    <!-- Accent Gradients -->
+    <linearGradient id="promptGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#89B4FA"/>
+      <stop offset="100%" stop-color="#CBA6F7"/>
+    </linearGradient>
+    <linearGradient id="spaceGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A6E3A1"/>
+      <stop offset="100%" stop-color="#94E2D5"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base App Icon Shape -->
+  <rect width="256" height="256" rx="56" fill="url(#bgGrad)" />
+
+  <!-- Terminal / Search Bar Outline -->
+  <rect x="32" y="32" width="192" height="192" rx="24" fill="none" stroke="#313244" stroke-width="8"/>
+
+  <!-- Top Window Controls (Crisp, square geometry) -->
+  <rect x="56" y="56" width="16" height="16" fill="#F38BA8" />
+  <rect x="84" y="56" width="16" height="16" fill="#F9E2AF" />
+  <rect x="112" y="56" width="16" height="16" fill="#A6E3A1" />
+
+  <!-- Heavy Separator Line -->
+  <line x1="32" y1="92" x2="224" y2="92" stroke="#313244" stroke-width="8"/>
+
+  <!-- Stylized Command Prompt ">" -->
+  <path d="M 64 130 L 96 154 L 64 178" fill="none" stroke="url(#promptGrad)" stroke-width="16" stroke-linecap="square" stroke-linejoin="miter"/>
+
+  <!-- The "Space" bar / Cursor block - perfectly detached to prevent visual merging -->
+  <rect x="120" y="166" width="72" height="16" fill="url(#spaceGrad)" />
+</svg>

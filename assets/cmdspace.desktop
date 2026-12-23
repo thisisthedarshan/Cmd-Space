@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Cmd+Space
+Comment=Open apps and do math from the keyboard
+Exec=cmdspace toggle
+Icon=cmdspace
+Categories=Utility;
+Keywords=launcher;search;calculator;spotlight;
+StartupNotify=false
+StartupWMClass=cmdspace
