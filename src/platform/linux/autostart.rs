@@ -26,8 +26,7 @@ fn set_at(entry: &Path, program: &Path, on: bool) -> io::Result<()> {
     fs::create_dir_all(entry.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     // Written beside it and swapped in, so a full disk never leaves a cut-off entry.
     let temporary = entry.with_extension("new");
-    let mut file = fs::File::create(&temporary)?;
-    file.write_all(text.as_bytes())?;
+    config::create(&temporary)?.write_all(text.as_bytes())?;
     fs::rename(&temporary, entry)
 }
 

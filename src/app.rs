@@ -4,7 +4,7 @@ use crate::{
     accel,
     config::{self, Config, Theme as ThemeChoice, Usage},
     icon::{self, Pixels},
-    platform::{apps, autostart, channel, glass, hotkey, window, Glass},
+    platform::{self, apps, autostart, channel, glass, hotkey, window, Glass},
     search::{self, Action, App, Hit},
     ui::{Row, SearchWindow, SettingsWindow, Theme, WelcomeWindow},
 };
@@ -44,6 +44,7 @@ const SOLID_RADIUS: f32 = 24.0;
 const ICON_SIDE: f32 = 32.0;
 /// More than the search box takes, 256 characters.
 const MAX_PASTE: usize = 1024;
+const PASTE_WAIT: Duration = Duration::from_millis(500);
 const BUSY: &str = "Your last change is still being made. Please try again in a moment.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +55,8 @@ enum Command {
     ResetShortcuts,
     Version,
     Help,
+    /// Not for users: how we start the copy that draws an icon.
+    DrawIcon(u32),
 }
 
 fn parse_args(args: &[String]) -> Option<Command> {
@@ -67,6 +70,7 @@ fn parse_args(args: &[String]) -> Option<Command> {
             "--help" | "-h" => Some(Command::Help),
             _ => None,
         },
+        [word, side] if word == icon::DRAW => side.parse().ok().map(Command::DrawIcon),
         _ => None,
     }
 }
@@ -87,6 +91,7 @@ pub fn main() -> ExitCode {
             Ok(())
         }
         Command::ResetShortcuts => reset_shortcuts().map_err(Into::into),
+        Command::DrawIcon(side) => icon::draw(side).map_err(Into::into),
         Command::Start if channel::send("show") => Ok(()),
         Command::Toggle if channel::send("toggle") => Ok(()),
         Command::Settings if channel::send("settings") => Ok(()),
@@ -238,7 +243,8 @@ impl Searcher {
 
     fn icon(&mut self, name: &str) -> Option<Pixels> {
         if !self.icons.contains_key(name) {
-            let pixels = apps::icon(name).and_then(|path| icon::load(&path, self.icon_side));
+            let pixels = apps::icon(name)
+                .and_then(|path| icon::load(&platform::this_program(), &path, self.icon_side));
             self.icons.insert(name.to_owned(), pixels);
         }
         self.icons[name].clone()
@@ -275,6 +281,8 @@ struct Ui {
     showing: Showing,
     hits: RefCell<Vec<Hit>>,
     answers: Answers,
+    /// Waiting for the token it is opened with.
+    opening: RefCell<Option<App>>,
     config: RefCell<Config>,
     glass: Cell<Glass>,
     /// Kept for as long as we run, because on X11 the copied text lives in this program.
@@ -336,6 +344,7 @@ fn run(first: Command) -> Result<(), Box<dyn Error>> {
         showing: Showing::default(),
         hits: RefCell::default(),
         answers: Answers::default(),
+        opening: RefCell::default(),
         config: RefCell::new(config::load(&config_path())),
         glass: Cell::new(Glass::Solid),
         clipboard: RefCell::new(None),
@@ -379,8 +388,13 @@ fn panel_position(
 /// An app name as one plain line. Line breaks would draw over the next rows, and characters that are
 /// invisible or turn the text around could make one app look like another.
 fn plain(name: &str) -> String {
-    let hidden = |c| matches!(c, '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-    name.replace(char::is_control, " ").replace(hidden, "")
+    let hidden = |c| {
+        matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}')
+    };
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    name.replace(breaks, " ").replace(hidden, "")
 }
 
 fn row(hit: &Hit, icon: Option<Pixels>) -> Row {
@@ -423,10 +437,15 @@ impl Ui {
                 // It pastes the selected text, and there is no way to check the length of that first.
                 return EventResult::PreventDefault;
             }
-            if let (WindowEvent::Focused(gained), Some(ui)) = (event, ui.upgrade()) {
-                if ui.showing.focus_changed(*gained) {
-                    ui.hide();
+            let Some(ui) = ui.upgrade() else { return EventResult::Propagate };
+            match event {
+                WindowEvent::Focused(gained) if ui.showing.focus_changed(*gained) => ui.hide(),
+                WindowEvent::ActivationTokenDone { token, .. } => {
+                    if let Some(app) = ui.opening.take() {
+                        ui.open(app, Some(token.clone().into_raw()));
+                    }
                 }
+                _ => {}
             }
             EventResult::Propagate
         });
@@ -442,11 +461,16 @@ impl Ui {
                 ui.activate(index as usize);
             }
         });
-        let ui = Rc::downgrade(self);
-        self.search.on_refuses_paste(move || {
+        self.search.on_refuses_paste(|| {
             // Slint would lay out the whole text before we could cut it. 30 MB takes 13 seconds and 3 GB.
-            let text = ui.upgrade().and_then(|ui| ui.with_clipboard(|clipboard| clipboard.get_text()).ok());
-            text.is_none_or(|text| text.len() > MAX_PASTE)
+            // On a thread, because a program that hangs would keep us waiting for its text.
+            // shortcut: Slint then reads it again, so a hostile program can still give another text. It could
+            // press keys here anyway. Insert the text we read if that ever changes.
+            let (send, text) = channel();
+            thread::spawn(move || {
+                let _ = send.send(arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()));
+            });
+            !matches!(text.recv_timeout(PASTE_WAIT), Ok(Ok(text)) if text.len() <= MAX_PASTE)
         });
         let ui = Rc::downgrade(self);
         self.search.on_submitted(move |index| {
@@ -512,31 +536,42 @@ impl Ui {
 
     fn activate(self: &Rc<Self>, index: usize) {
         let Some(action) = self.hits.borrow().get(index).map(|hit| hit.action.clone()) else { return };
-        let done = match action {
-            Action::Open(app) => apps::open(&app).map_err(|error| error.to_string()).map(|()| {
-                let _ = self.tasks.send(Task::Opened(app.id));
-            }),
-            Action::Copy(text) => self.with_clipboard(|clipboard| clipboard.set_text(text)),
+        match action {
+            Action::Open(app) => {
+                let window = self.search.window();
+                if app.takes_focus && window.with_winit_window(window::request_token) == Some(true) {
+                    self.opening.replace(Some(app));
+                } else {
+                    self.open(app, None);
+                }
+            }
+            Action::Copy(text) => match self.copy(text) {
+                Ok(()) => self.hide(),
+                Err(error) => eprintln!("cmdspace: {error}"),
+            },
             Action::Settings => {
                 self.hide();
-                return self.show_settings();
+                self.show_settings();
             }
-        };
-        match done {
-            Ok(()) => self.hide(),
-            Err(error) => eprintln!("cmdspace: {error}"),
         }
     }
 
-    fn with_clipboard<T>(
-        &self,
-        job: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
-    ) -> Result<T, String> {
+    fn open(&self, app: App, token: Option<String>) {
+        match apps::open(&app, token) {
+            Ok(()) => {
+                let _ = self.tasks.send(Task::Opened(app.id));
+                self.hide();
+            }
+            Err(error) => eprintln!("cmdspace: could not open {}: {error}", app.name),
+        }
+    }
+
+    fn copy(&self, text: String) -> Result<(), String> {
         let mut clipboard = self.clipboard.borrow_mut();
         if clipboard.is_none() {
             *clipboard = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
         }
-        job(clipboard.as_mut().unwrap()).map_err(|error| {
+        clipboard.as_mut().unwrap().set_text(text).map_err(|error| {
             // Connect again next time.
             *clipboard = None;
             error.to_string()
@@ -861,8 +896,8 @@ mod tests {
 
     #[test]
     fn app_names_show_what_they_hold() {
-        assert_eq!(plain("Files\nand\tmore"), "Files and more");
-        assert_eq!(plain("Evil\u{202e}xoferiF\u{200b}"), "EvilxoferiF");
+        assert_eq!(plain("Files\nand\u{2028}more"), "Files and more");
+        assert_eq!(plain("Evil\u{202e}xoferiF\u{200b}\u{61c}\u{e0041}"), "EvilxoferiF");
         assert_eq!(
             plain("\u{6a9}\u{62a}\u{627}\u{628}\u{200c}\u{647}\u{627}"),
             "\u{6a9}\u{62a}\u{627}\u{628}\u{200c}\u{647}\u{627}",

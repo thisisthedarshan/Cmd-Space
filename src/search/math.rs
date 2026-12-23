@@ -68,8 +68,11 @@ pub fn answers(query: &str) -> Vec<Answer> {
 
 /// The query as fend should read it, or `None` if it must not be evaluated.
 fn prepare(query: &str) -> Option<String> {
+    // As people copy or type them: `=12*3` and `12*3=`.
+    let query = query.trim();
+    let query = query.strip_prefix('=').or_else(|| query.strip_suffix('=')).unwrap_or(query);
     let allowed = |c: char| c.is_ascii_alphanumeric() || c.is_whitespace() || SYMBOLS.contains(c);
-    if query.chars().count() > MAX_QUERY || !query.chars().all(allowed) {
+    if query.chars().count() > MAX_QUERY || !query.chars().all(allowed) || has_decimal_comma(query) {
         return None;
     }
     let mut depth = 0u32;
@@ -104,10 +107,109 @@ fn prepare(query: &str) -> Option<String> {
             lower_prefixes(word)
         });
     }
-    let query = words.join(" ");
+    everyday_units(&mut words);
+    let query = plain_factors(&times(&words.join(" ")));
     // Anywhere else, fend converts part of the sum and we would copy digits without a prefix.
     let last = usize::from(target(&query).is_some());
     (base_words(&query) == last && !rolls_dice(&query) && is_calculation(&query)).then_some(query)
+}
+
+/// `1,5`: fend drops every comma, and would read 15. `1,000` and `1,00,000` are fine.
+fn has_decimal_comma(query: &str) -> bool {
+    query
+        .split(|c: char| !c.is_ascii_digit() && c != ',')
+        .filter_map(|number| number.rsplit_once(','))
+        .any(|(_, end)| end.len() != 3)
+}
+
+/// Units as people write them. fend reads `mb` as millibits, `f` as farads, and `in` only as a conversion.
+fn everyday_units(words: &mut Vec<String>) {
+    let converts = |word: &String| CONVERT.contains(&word.as_str());
+    for i in 0..words.len() {
+        let after = words.get(i + 1);
+        if words[i] == "in"
+            && (after.is_some_and(converts) || (i > 0 && after.is_none() && converts(&words[i - 1])))
+        {
+            words[i] = "inch".into();
+        }
+    }
+    let to = words.iter().rposition(|word| converts(word) && word != "inch");
+    let temperature = |word: &str| {
+        matches!(word.to_ascii_lowercase().as_str(), "c" | "f" | "k" | "celsius" | "fahrenheit" | "kelvin")
+    };
+    let temperatures = to.is_some_and(|to| words.len() == to + 2 && temperature(&words[to + 1]));
+    if temperatures {
+        words.retain(|word| !matches!(word.to_ascii_lowercase().as_str(), "degree" | "degrees"));
+    }
+    for word in words {
+        let start =
+            word.len() - word.bytes().rev().take_while(|b| b.is_ascii_alphabetic() || *b == b'/').count();
+        let (number, unit) = word.split_at(start);
+        if number.starts_with("0x") {
+            continue;
+        }
+        let unit = match unit {
+            "kb" => "kB",
+            "mb" => "MB",
+            "gb" => "GB",
+            "tb" => "TB",
+            "kb/s" => "kB/s",
+            "mb/s" => "MB/s",
+            "gb/s" => "GB/s",
+            "mbps" => "Mbps",
+            "gbps" => "Gbps",
+            "in" if !number.is_empty() => "inch",
+            "c" if temperatures => "C",
+            "f" if temperatures => "F",
+            "k" if temperatures => "K",
+            _ => continue,
+        };
+        *word = format!("{number}{unit}");
+    }
+}
+
+/// `12x3` and `3 x 4` to `12*3` and `3 * 4`. `0x3` is a hex number.
+fn times(query: &str) -> String {
+    let digits = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
+    let mut text = String::new();
+    for (i, c) in query.char_indices() {
+        let before = text.trim_end();
+        let word =
+            before.rsplit(|c: char| !c.is_ascii_alphanumeric() && !digits(c)).next().unwrap_or_default();
+        let number = !matches!(word, "" | "0") && word.chars().all(digits);
+        let multiplies = matches!(c, 'x' | 'X')
+            && (number || before.ends_with(')'))
+            && query[i + 1..].trim_start().starts_with(|c: char| c.is_ascii_digit() || c == '(');
+        text.push(if multiplies { '*' } else { c });
+    }
+    text
+}
+
+/// `N%` beside a multiplication or division as a plain factor. fend shows `1000 * 18%` as 18000%, and
+/// reads `1000 / 10%` as (1000 / 10)%.
+fn plain_factors(query: &str) -> String {
+    let multiplies = |c: char| matches!(c, '*' | '/' | '×' | '÷');
+    let mut text = String::new();
+    for (i, c) in query.char_indices() {
+        if c != '%' {
+            text.push(c);
+            continue;
+        }
+        let number = text.trim_end().trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+        let before = number.trim_end().chars().last();
+        let after = query[i + 1..].trim_start().chars().next();
+        // `7 % 3` is a remainder.
+        let percent = number.len() < text.trim_end().len()
+            && !after.is_some_and(|c| c.is_ascii_digit() || matches!(c, '(' | '.'));
+        let starts = before.is_none_or(|c| matches!(c, '+' | '-' | '('));
+        text.push_str(match before {
+            Some('/' | '÷') if percent => " * 100",
+            Some('*' | '×') if percent => " / 100",
+            _ if percent && starts && after.is_some_and(multiplies) => " / 100",
+            _ => "%",
+        });
+    }
+    text
 }
 
 /// The other ways to write a base, as fend's name for it.
@@ -189,7 +291,8 @@ fn is_calculation(query: &str) -> bool {
         unsigned[..i].bytes().rev().take_while(u8::is_ascii_alphanumeric).any(|b| b.is_ascii_alphabetic())
     });
     let word = unsigned.split(' ').any(|w| {
-        CONVERT.contains(&w) || matches!(w, "of" | "mod" | "xor" | "and" | "or" | "choose" | "permute")
+        CONVERT.contains(&w)
+            || matches!(w, "of" | "mod" | "xor" | "and" | "or" | "choose" | "permute" | "sqrt")
     });
     call || word || unsigned.contains(['+', '-', '*', '/', '^', '%', '!', '&', '|', '>', '×', '÷'])
 }
@@ -227,47 +330,94 @@ fn run(input: &str, prefix: &str, deadline: &Deadline) -> Option<(bool, String, 
         .then(|| (approximate, value, unit.to_string()))
 }
 
-/// Splits a trailing `+ N%` or `- N%` off a query: (what comes before, sign, N).
-fn split_percentage(query: &str) -> Option<(&str, char, &str)> {
-    let rest = query.strip_suffix('%')?.trim_end();
-    let head = rest.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',');
-    let number = &rest[head.len()..];
-    let head = head.trim_end();
-    let sign = head.chars().last().filter(|c| matches!(c, '+' | '-'))?;
-    let amount = &head[..head.len() - 1];
-    // `2e-5` is one number; in `0x1e+1` the `e` is a hex digit.
-    let exponent = amount.strip_suffix(['e', 'E']).is_some_and(|a| {
-        let digits = a.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '.');
-        let mantissa = &a[digits.len()..];
+/// Whether a sign after this text belongs to a number such as `2e-5`. In `0x1e+1` the `e` is a hex digit.
+fn in_exponent(before: &str) -> bool {
+    before.strip_suffix(['e', 'E']).is_some_and(|before| {
+        let rest = before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '.');
+        let mantissa = &before[rest.len()..];
         !mantissa.is_empty() && mantissa.chars().all(|c| c.is_ascii_digit() || c == '.')
-    });
-    let amount = amount.trim_end();
-    let open = amount.matches('(').count() != amount.matches(')').count();
-    let valid = !number.is_empty() && number.matches('.').count() <= 1 && !exponent && !open;
-    valid.then_some((amount, sign, number))
+    })
 }
 
-/// `200 - 15%` as a desktop calculator reads it: 15% of what comes before, left to right. fend
-/// would subtract 0.15. `None` unless the query ends this way after a complete expression.
-fn percentage(query: &str, deadline: &Deadline) -> Option<String> {
+/// Splits off the last term outside brackets: (what comes before, sign, term).
+fn split_term(query: &str) -> Option<(&str, char, &str)> {
+    let mut depth = 0i32;
+    for (i, c) in query.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            '+' | '-' if depth == 0 => {
+                let amount = &query[..i];
+                let amount = amount.trim_end();
+                // Otherwise it is the sign of a number, as in `2 * -3`.
+                let ends =
+                    |c: char| c.is_alphanumeric() || matches!(c, ')' | '%' | '!' | '.' | '²' | '³' | '°');
+                if !in_exponent(&query[..i]) && amount.ends_with(ends) {
+                    return Some((amount, c, query[i + 1..].trim()));
+                }
+            }
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+    }
+    None
+}
+
+/// The number in front of a term's leading `%`, and what follows it.
+fn percent(term: &str) -> Option<(&str, &str)> {
+    let (number, rest) = term.split_once('%')?;
+    let number = number.trim();
+    let digits = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
+    let valid = !number.is_empty() && number.chars().all(digits) && number.matches('.').count() <= 1;
+    valid.then_some((number, rest.trim()))
+}
+
+/// `200 - 15% + 5` as a desktop calculator reads it: 15% of what comes before, left to right. fend would
+/// subtract 0.15. Gives the query to run, or `None` if the percentage is somewhere we cannot do this.
+fn percentages(query: &str, deadline: &Deadline) -> Option<String> {
+    // Inside brackets, or in front of a conversion.
+    let elsewhere = |text: &str| {
+        text.match_indices(['+', '-']).filter(|(i, _)| !in_exponent(&text[..*i])).any(|(i, _)| {
+            percent(text[i + 1..].split([')', '+', '-', '(']).next().unwrap_or_default()).is_some_and(
+                |(_, rest)| rest.is_empty() || CONVERT.contains(&rest.split(' ').next().unwrap_or_default()),
+            )
+        })
+    };
+    let mut terms = Vec::new();
     let mut start = query;
-    let mut steps = Vec::new();
-    // Each step shortens `start`, so the query length bounds them.
-    while let Some((amount, sign, number)) = split_percentage(start) {
-        steps.push(format!("; amount = amount {sign} amount * {number} / 100"));
+    while let Some((amount, sign, term)) = split_term(start) {
+        terms.push((amount, sign, term));
         start = amount;
     }
-    if steps.is_empty() {
-        return None;
-    }
-    // Complete on its own, and not itself a percentage.
+    terms.reverse();
+    let is_percent = |term: &str| percent(term).is_some_and(|(_, rest)| rest.is_empty());
+    let first = terms.iter().position(|(_, _, term)| is_percent(term));
+    let Some(first) = first else {
+        return (!elsewhere(query)).then(|| query.to_owned());
+    };
+    let start = terms[first].0;
+    // Complete on its own.
     let (_, value, unit) = run(start, "", deadline)?;
     if value.ends_with('%') || unit.contains('%') {
-        return None;
+        // `5% + 3%` is 8%.
+        return Some(query.to_owned());
     }
-    steps.reverse();
     // A variable, not brackets: they would add a level of nesting.
-    Some(format!("amount = {start}{}; amount", steps.concat()))
+    let mut text = format!("amount = {start}");
+    for (_, sign, term) in &terms[first..] {
+        let weaker =
+            |word: &str| CONVERT.contains(&word) || matches!(word, "of" | "mod" | "xor" | "and" | "or");
+        text += &match percent(term) {
+            Some((number, "")) => format!("; amount = amount {sign} amount * {number} / 100"),
+            _ if elsewhere(term) || term.split(' ').any(weaker) || term.contains(['&', '|', '>']) => {
+                return None
+            }
+            _ => format!("; amount = amount {sign} {term}"),
+        };
+    }
+    (!elsewhere(start)).then(|| text + "; amount")
 }
 
 fn evaluate(query: &str) -> Vec<Answer> {
@@ -277,9 +427,8 @@ fn evaluate(query: &str) -> Vec<Answer> {
     let words: Vec<&str> = query.split(' ').collect();
     let target = target(query);
     let prefix = target.map_or("", |b| b.2);
-    let rewritten = percentage(query, &deadline);
-    let input = rewritten.as_deref().unwrap_or(query);
-    let Some((approximate, value, unit)) = run(input, prefix, &deadline) else {
+    let result = percentages(query, &deadline).and_then(|input| run(&input, prefix, &deadline));
+    let Some((approximate, value, unit)) = result else {
         return Vec::new();
     };
     let label = match target {
@@ -350,6 +499,57 @@ mod tests {
         check("1/3", &[("≈", "0.3333333333", "")]);
         check("5 km to miles", &[("≈", "3.1068559612", "miles")]);
         check("0.1+0.2", &[("", "0.3", "")]);
+    }
+
+    #[test]
+    fn sums_as_people_type_them() {
+        for (query, value, unit) in [
+            ("12x3", "36", ""),
+            ("3 x 4", "12", ""),
+            ("10x(2+1)", "30", ""),
+            ("=12*3", "36", ""),
+            ("12*3=", "36", ""),
+            ("sqrt 16", "4", ""),
+            ("1,000+1", "1001", ""),
+            ("1,00,000*2", "200000", ""),
+            ("512 mb to gb", "0.512", "GB"),
+            ("10gb to mb", "10000", "MB"),
+            ("1 kb to bytes", "1000", "bytes"),
+            ("100 mbps to mb/s", "12.5", "MB / s"),
+            ("5 in to cm", "12.7", "cm"),
+            ("5in to cm", "12.7", "cm"),
+            ("1000 + 18%", "1180", ""),
+            ("1000 + 18% + 50", "1230", ""),
+            ("500 - 10% - 20", "430", ""),
+            ("100 + 10% + 10%", "121", ""),
+            ("50 + 1000 + 10% - 2 * 5", "1145", ""),
+            ("1000 * 18%", "180", ""),
+            ("18% * 1000", "180", ""),
+            ("1000 / 10%", "10000", ""),
+            ("1000 + 18% * 50", "1009", ""),
+            ("100 + 18% of 200", "136", ""),
+            ("5% + 3%", "8%", ""),
+            ("7 % 3", "1", ""),
+        ] {
+            check(query, &[("", value, unit)]);
+        }
+        check("72f to c", &[("≈", "22.2222222222", "°C")]);
+        check("70 degrees fahrenheit to celsius", &[("≈", "21.1111111111", "celsius")]);
+        check("10 cm to in", &[("≈", "3.937007874", "inches")]);
+        check("0x3 to decimal", &[("Decimal", "3", "")]);
+        // Better no answer than a wrong one.
+        for query in [
+            "(100 + 10%",
+            "2 * -10%",
+            "(100 + 10%)",
+            "1,5*2",
+            "12,5 / 2",
+            "1.234,56+1",
+            "(100 + 10%) * 2",
+            "100 km + 10% to miles",
+        ] {
+            check(query, &[]);
+        }
     }
 
     #[test]
@@ -507,16 +707,7 @@ mod tests {
         check("100+10 %", &[("", "110", "")]);
         check("10% of 50", &[("", "5", "")]);
         // As fend gives them.
-        for q in [
-            "10%",
-            "5% + 3%",
-            "(100 + 10%",
-            "2e-5%",
-            "2 * -10%",
-            "(100 + 10%)",
-            "50% + 10% + 10%",
-            "100 + 1.5.5%",
-        ] {
+        for q in ["10%", "5% + 3%", "2e-5%", "50% + 10% + 10%", "100 + 1.5.5%"] {
             let deadline = Deadline(Instant::now() + Duration::from_secs(5));
             let plain = run(q, "", &deadline).map(|r| (r.1, r.2));
             let ours = got(q).into_iter().next().map(|r| (r.1, r.2));

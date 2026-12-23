@@ -20,6 +20,10 @@ pub struct App {
     pub icon: String,
     /// What `platform::apps::open` opens.
     pub path: PathBuf,
+    /// Started by a message on the session bus instead of its command line.
+    pub by_message: bool,
+    /// Tells the desktop when it has started, so it may be given the focus.
+    pub takes_focus: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

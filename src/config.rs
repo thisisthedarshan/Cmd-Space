@@ -96,9 +96,21 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
     };
     serde_json::from_slice(&bytes).unwrap_or_else(|error| {
         eprintln!("cmdspace: {} is damaged ({error}), using defaults", path.display());
-        let _ = fs::copy(path, path.with_extension("bad"));
+        let _ = create(&path.with_extension("bad")).and_then(|mut file| file.write_all(&bytes));
         T::default()
     })
+}
+
+/// Makes a new private file. One that is there already is removed, not opened: it could be a link to another
+/// file, or a pipe that never answers.
+pub fn create(path: &Path) -> io::Result<fs::File> {
+    // If this fails for another reason, the next step does too.
+    let _ = fs::remove_file(path);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 /// Writes a whole new file and swaps it in, so a crash never leaves half a file.
@@ -108,12 +120,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(dir)?;
     let temporary = path.with_extension("new");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temporary)?;
-    file.write_all(&serde_json::to_vec_pretty(value)?)?;
+    create(&temporary)?.write_all(&serde_json::to_vec_pretty(value)?)?;
     fs::rename(&temporary, path)
 }
 
@@ -166,6 +173,22 @@ mod tests {
         fs::write(dir.path().join("ten"), "0123456789").unwrap();
         assert_eq!(read(&dir.path().join("ten"), 10).unwrap(), b"0123456789");
         assert!(read(&dir.path().join("ten"), 9).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn writing_never_goes_through_a_link_or_a_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("precious"), "keep me").unwrap();
+        fs::write(at("config.json"), "{ not json").unwrap();
+        std::os::unix::fs::symlink(at("precious"), at("config.bad")).unwrap();
+        assert!(process::Command::new("mkfifo").arg(at("config.new")).status().unwrap().success());
+        assert_eq!(load::<Config>(&at("config.json")), Config::default());
+        save(&at("config.json"), &Config::default()).unwrap();
+        assert_eq!(fs::read_to_string(at("precious")).unwrap(), "keep me");
+        assert_eq!(fs::read_to_string(at("config.bad")).unwrap(), "{ not json");
+        assert!(serde_json::from_slice::<Config>(&fs::read(at("config.json")).unwrap()).is_ok());
     }
 
     #[test]

@@ -39,18 +39,27 @@ On GNOME, the see-through look needs the [Blur my Shell](https://extensions.gnom
 
 Until then, the panel is solid. The settings window shows which look is active.
 
+### Updating
+
+The old version keeps running until you log out. To start the new one at once, run this and press the hotkey:
+
+```sh
+pkill -x cmdspace
+```
+
 ### What other apps can see
 
-On GNOME, Cmd+Space runs through XWayland, because only there can a window choose its place. Apps with X11 access can see what you type into it and press keys in it while it is open. Do not type passwords there.
+On GNOME, Cmd+Space runs through XWayland, because only there can a window choose its place. Apps with X11 access can see what you type into it and press keys in it while it is open, which includes opening your apps. Do not type passwords there.
 
-It connects to nothing on the internet. What you type is never saved. It keeps your settings and how often you open each app, on your computer only.
+It connects to nothing on the internet. What you type is never saved. It keeps your settings and how often and when you last opened each app, on your computer only.
 
 ### Uninstalling
 
-Give your shortcuts back first, because a package cannot change your personal settings:
+Turn off "Start Cmd+Space when I log in" in the settings and give your shortcuts back first, because a package cannot change your personal settings:
 
 ```bash
 cmdspace reset-shortcuts
+pkill -x cmdspace
 sudo apt remove cmdspace
 ```
 

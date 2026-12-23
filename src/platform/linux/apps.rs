@@ -3,7 +3,9 @@
 use crate::{config, icon, search::App};
 use std::{
     collections::{HashMap, HashSet},
-    env, fs, io,
+    env,
+    ffi::OsStr,
+    fs, io,
     os::unix::{
         fs::{MetadataExt, PermissionsExt},
         process::CommandExt,
@@ -33,8 +35,23 @@ pub fn stamp() -> Vec<Option<SystemTime>> {
     stamp_in(&app_dirs())
 }
 
-pub fn open(app: &App) -> io::Result<()> {
-    launch(Path::new("gio"), &app.path)
+/// `token` lets the app come to the front if it is already open.
+pub fn open(app: &App, token: Option<String>) -> io::Result<()> {
+    let start = |program: &str, what: &OsStr| {
+        let mut command = Command::new(program);
+        command.arg("launch").arg(what);
+        for name in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+            command.env_remove(name).envs(token.as_ref().map(|token| (name, token)));
+        }
+        command
+    };
+    let mut ways = vec![start("gio", app.path.as_os_str())];
+    if let Some(id) = app.path.file_stem().filter(|_| app.by_message) {
+        // `gio` ends as soon as it has sent the message, and the bus then drops it if the app is not
+        // running yet. This waits for the answer.
+        ways.insert(0, start("gapplication", id));
+    }
+    launch(ways)
 }
 
 pub fn icon(name: &str) -> Option<PathBuf> {
@@ -233,6 +250,8 @@ fn app(entry: &Group, desktops: &[String], locales: &[String]) -> Option<App> {
         generic: cut(text(localized("GenericName"))),
         keywords: list(localized("Keywords")).into_iter().take(MAX_KEYWORDS).map(cut).collect(),
         icon: text(localized("Icon")),
+        by_message: raw("DBusActivatable") == Some("true"),
+        takes_focus: raw("DBusActivatable") == Some("true") || raw("StartupNotify") == Some("true"),
         ..App::default()
     })
 }
@@ -294,17 +313,21 @@ fn list_in(dirs: &[PathBuf], desktops: &[String], locale: &str) -> Vec<App> {
     scan.apps
 }
 
-/// Runs `program launch path` on its own, so the app outlives us.
-fn launch(program: &Path, path: &Path) -> io::Result<()> {
-    let mut child = Command::new(program)
-        .arg("launch")
-        .arg(path)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || child.wait());
+/// Runs the first command on its own, so the app outlives us, and the next one if it reports a failure.
+fn launch(mut ways: Vec<Command>) -> io::Result<()> {
+    if ways.is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let mut first = ways.remove(0);
+    first.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = first.spawn()?;
+    std::thread::spawn(move || {
+        if !child.wait().is_ok_and(|status| status.success()) && !ways.is_empty() {
+            if let Err(error) = launch(ways) {
+                eprintln!("cmdspace: could not open the app: {error}");
+            }
+        }
+    });
     Ok(())
 }
 
@@ -607,7 +630,12 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let target = Path::new("/tmp/a b; $(false).desktop");
         // Another test forking while the script was still open for writing makes it "busy".
-        while let Err(error) = launch(&program, target) {
+        let start = || {
+            let mut command = Command::new(&program);
+            command.arg("launch").arg(target);
+            command
+        };
+        while let Err(error) = launch(vec![start()]) {
             assert_eq!(error.kind(), io::ErrorKind::ExecutableFileBusy, "{error}");
         }
         let wait_for = |done: &dyn Fn() -> bool| {
@@ -627,6 +655,12 @@ mod tests {
         assert_eq!(fields[4], "/dev/null");
         // A zombie keeps its /proc entry until it is waited for.
         wait_for(&|| !Path::new("/proc").join(fields[2]).exists());
+        fs::remove_file(&out).unwrap();
+        launch(vec![Command::new("true"), start()]).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!out.exists(), "the first way worked");
+        launch(vec![Command::new("false"), start()]).unwrap();
+        wait_for(&|| out.exists());
     }
 
     fn theme(inherits: &str, dirs: &[(&str, u32, &str)]) -> String {

@@ -1,5 +1,16 @@
 //! Not written yet. These placeholders keep the shared code building on Windows.
 
+use std::{env, io, path::PathBuf};
+
+pub fn this_program() -> PathBuf {
+    env::current_exe().unwrap_or_default()
+}
+
+/// Refuses, so no icon is drawn without limits.
+pub fn limit_this_process() -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 pub mod apps {
     use crate::search::App;
     use std::{io, path::PathBuf, time::SystemTime};
@@ -10,7 +21,7 @@ pub mod apps {
     pub fn stamp() -> Vec<Option<SystemTime>> {
         Vec::new()
     }
-    pub fn open(_app: &App) -> io::Result<()> {
+    pub fn open(_app: &App, _token: Option<String>) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
     pub fn icon(_name: &str) -> Option<PathBuf> {
@@ -72,4 +83,7 @@ pub mod window {
         EventLoop::with_user_event()
     }
     pub fn before_show(_window: &Window) {}
+    pub fn request_token(_window: &Window) -> bool {
+        false
+    }
 }

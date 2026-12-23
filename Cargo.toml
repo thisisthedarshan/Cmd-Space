@@ -22,6 +22,8 @@ unicode-normalization = "0.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 # Only here to load fontconfig at runtime, so building needs no system dev packages.
 fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+# Limits the copy of us that draws icons. The version x11rb uses.
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
 x11rb = { version = "0.13", default-features = false }
 zbus = "5"
 

@@ -1,7 +1,11 @@
 //! Window handling that differs per system.
 
 use slint::winit_030::{
-    winit::{event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11, window::Window},
+    winit::{
+        event_loop::EventLoop,
+        platform::{startup_notify::WindowExtStartupNotify, x11::EventLoopBuilderExtX11},
+        window::Window,
+    },
     EventLoopBuilder,
 };
 use std::error::Error;
@@ -29,6 +33,11 @@ pub fn before_show(window: &Window) {
     if let Some(Err(error)) = X11.with(|x11| x11.as_ref().map(|x11| set_flags(x11, id))) {
         eprintln!("cmdspace: could not keep the window out of the dock: {error}");
     }
+}
+
+/// Asks for a token that lets an app we open come to the front. False if none will arrive.
+pub fn request_token(window: &Window) -> bool {
+    window.request_activation_token().is_ok()
 }
 
 fn set_flags(x11: &impl Connection, window: u32) -> Result<(), Box<dyn Error>> {

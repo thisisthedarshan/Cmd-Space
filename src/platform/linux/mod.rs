@@ -5,7 +5,22 @@ pub mod glass;
 pub mod hotkey;
 pub mod window;
 
-use std::{ffi::OsStr, process::Command};
+use rustix::process::{setrlimit, Resource, Rlimit};
+use std::{ffi::OsStr, io, path::PathBuf, process::Command};
+
+/// Starts this same version again, even after an upgrade has replaced the file.
+pub fn this_program() -> PathBuf {
+    "/proc/self/exe".into()
+}
+
+/// Lets the system end this process when it takes too much memory or processor time.
+pub fn limit_this_process() -> io::Result<()> {
+    // The largest icon we accept needs about 50 MB. With 1, unlike 0, no crash report is written.
+    for (what, limit) in [(Resource::As, 256 << 20), (Resource::Cpu, 1), (Resource::Core, 1)] {
+        setrlimit(what, Rlimit { current: Some(limit), maximum: Some(limit) })?;
+    }
+    Ok(())
+}
 
 /// Runs the `gsettings` program and returns what it printed, or its error message.
 /// `env` lets tests point it at throwaway settings.
