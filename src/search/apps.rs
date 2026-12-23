@@ -1,6 +1,6 @@
 //! Finds and orders apps for a query.
 
-use super::{App, MAX_HITS};
+use super::{App, MAX_HITS, MAX_QUERY};
 use crate::config::Usage;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -8,23 +8,26 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 const HALF_LIFE_DAYS: f64 = 14.0;
 /// Shortest query, in characters, that may hold a typo.
 const TYPO_MIN: usize = 4;
+/// shortcut: later keywords are not searched, raise if a real app lists more.
+const MAX_KEYWORDS: usize = 32;
 
 /// Match level (lower is better) and tightness (the same).
 type Match = (u8, usize);
 
 /// Apps that match the query, best first, at most `MAX_HITS`.
 pub fn rank(query: &str, apps: &[App], usage: &Usage, now: u64) -> Vec<App> {
-    let query = fold(query.trim());
+    let query = fold(query);
+    let query = query.trim();
     if query.is_empty() {
         return Vec::new();
     }
     let folded: Vec<(&App, String)> = apps.iter().map(|app| (app, fold(&app.name))).collect();
     let mut found: Vec<_> =
-        folded.iter().filter_map(|(app, name)| Some((matches(&query, app, name)?, *app, name))).collect();
+        folded.iter().filter_map(|(app, name)| Some((matches(query, app, name)?, *app, name))).collect();
     if found.is_empty() && query.chars().count() >= TYPO_MIN {
         found = folded
             .iter()
-            .filter(|(_, name)| one_typo(&query, name))
+            .filter(|(_, name)| one_typo(query, name))
             .map(|(app, name)| ((5, name.chars().count()), *app, name))
             .collect();
     }
@@ -47,6 +50,12 @@ pub fn rank(query: &str, apps: &[App], usage: &Usage, now: u64) -> Vec<App> {
 
 /// Lower case without accents, so that `ecran` and `Écran` are the same.
 fn fold(text: &str) -> String {
+    // Matching costs the square of the length, and a desktop file may hold a megabyte.
+    // shortcut: only the first MAX_QUERY characters of a text are searched.
+    let text = match text.char_indices().nth(MAX_QUERY) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    };
     text.to_lowercase().nfd().filter(|&c| !is_combining_mark(c)).collect()
 }
 
@@ -68,7 +77,7 @@ fn matches(query: &str, app: &App, name: &str) -> Option<Match> {
     } else if name.contains(query) {
         2
     } else if std::iter::once(&app.generic)
-        .chain(&app.keywords)
+        .chain(app.keywords.iter().take(MAX_KEYWORDS))
         .any(|text| word_starts(&fold(text)).any(|rest| rest.starts_with(query)))
     {
         3
@@ -220,5 +229,23 @@ mod tests {
         for query in ["", "   ", "\t\n", "\u{301}"] {
             assert!(found(query).is_empty(), "{query:?}");
         }
+    }
+
+    #[test]
+    fn long_names_and_keyword_lists_are_fast() {
+        let long = "a ".repeat(500_000);
+        let apps =
+            [app(&long), App { generic: long.clone(), keywords: vec!["a".into(); 100_000], ..app("Odd") }];
+        // A missing letter, without and with the typo pass.
+        for query in ["aq", "a a qq"] {
+            let start = std::time::Instant::now();
+            rank(query, &apps, &Usage::default(), NOW);
+            assert!(start.elapsed().as_millis() < 50, "{query}: {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn space_before_a_dropped_mark_is_trimmed() {
+        assert_eq!(found("tor \u{301}"), ["Text Editor"]);
     }
 }

@@ -52,10 +52,9 @@ fn combine(query: &str, answers: Vec<math::Answer>, apps: &[App], usage: &Usage,
         .into_iter()
         .map(|a| Hit { action: Action::Copy(a.value.clone()), title: a.value, label: a.label, unit: a.unit })
         .collect();
-    let hit =
-        |title: &str, action| Hit { title: title.into(), label: String::new(), unit: String::new(), action };
+    let hit = |title: String, action| Hit { title, label: String::new(), unit: String::new(), action };
     hits.extend(
-        apps::rank(query, apps, usage, now).into_iter().map(|app| hit(&app.name.clone(), Action::Open(app))),
+        apps::rank(query, apps, usage, now).into_iter().map(|app| hit(app.name.clone(), Action::Open(app))),
     );
     // Three letters at least, so that one or two do not bring it up all the time.
     let typed = query.trim().to_lowercase();
@@ -65,7 +64,7 @@ fn combine(query: &str, answers: Vec<math::Answer>, apps: &[App], usage: &Usage,
             .any(|name| name.starts_with(&typed));
     hits.truncate(MAX_HITS - usize::from(settings));
     if settings {
-        hits.push(hit("Cmd+Space Settings", Action::Settings));
+        hits.push(hit("Cmd+Space Settings".into(), Action::Settings));
     }
     hits
 }
